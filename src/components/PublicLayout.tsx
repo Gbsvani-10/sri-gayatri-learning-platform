@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getAdmissionBadgeMeta, resolveAdmissionStatus } from '../lib/admissions';
 import { BrandCrest } from './BrandMark';
 
 const NAV_LINKS = [
@@ -28,6 +29,8 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
     : '/get-started';
 
   const ctaLabel = user ? 'Open Portal' : 'Get Started';
+  const admissionStatus = resolveAdmissionStatus(settings);
+  const admissionMeta = getAdmissionBadgeMeta(admissionStatus);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0F172A]">
@@ -120,7 +123,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                 Dedicated individual and small-group academic mentorship across kindergarten, primary, school, intermediate, undergraduate, and postgraduate studies.
               </p>
               <p className="text-xs text-[#C8A24A]">
-                {settings.admissionsOpen ? 'Admissions Open' : 'Historically offered · Admissions Closed'}
+                {admissionMeta.label}
                 {' · '}
                 {settings.academicYear}
               </p>
@@ -162,7 +165,10 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
           <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-300">
             <p>© {new Date().getFullYear()} Sri Gayatri Tuition Center. All rights reserved.</p>
             <div className="flex items-center gap-6">
-              <Link to="/enquiry" className="hover:text-white transition-colors">Submit Enquiry</Link>
+              <Link to={admissionMeta.ctaHref} className="hover:text-white transition-colors">
+                {admissionMeta.ctaLabel}
+              </Link>
+              <Link to="/enquiry" className="hover:text-white transition-colors">Interest / Enquiry</Link>
               <Link to="/login/head" className="hover:text-white transition-colors">Head Administration</Link>
             </div>
           </div>

@@ -3,6 +3,7 @@ import { ArrowRight, MapPin, Phone, Mail, Clock } from 'lucide-react';
 import { PublicLayout } from '../components/PublicLayout';
 import { SmartImage } from '../components/BrandMark';
 import { useAuth } from '../context/AuthContext';
+import { getAdmissionBadgeMeta, resolveAdmissionStatus } from '../lib/admissions';
 import { RESPONSIVE_MEDIA, type ResponsiveImageAsset } from '../lib/constants';
 import { usePageMeta } from '../lib/usePageMeta';
 
@@ -19,15 +20,15 @@ export function AboutPage() {
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-14 space-y-16">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-center">
-            <p className="text-xs font-medium text-[#8A6A1E] mb-2">About Sri Gayatri Tuition Center</p>
+            <p className="text-xs font-medium text-[#8A6A1E] mb-2">About Sri Gayatri Tuition Center · Approx. 1995–2012</p>
             <h1 className="font-display text-4xl font-semibold text-[#0B1F3A] [text-wrap:balance]">
               Built on patient teaching and genuine academic care.
             </h1>
             <p className="mt-5 text-base text-slate-600 leading-relaxed">
-              Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh to replace hurried exam coaching with calm, attentive mentorship. Across kindergarten (LKG–UKG), primary (Classes 1–5), school (Classes 6–10), intermediate, undergraduate, and postgraduate studies, our focus centered on clear concepts, regular practice, and honest feedback.
+              Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh (approximately 1995–2012) and was founded by my father and mother. Across Kindergarten/School through M.Tech., all subjects were taught in both English and Telugu, offering individual and group tuition with a special emphasis on individual attention and doubt clearing.
             </p>
             <p className="mt-4 text-base text-slate-600 leading-relaxed">
-              The centre is not currently operating, admissions are closed, and reopening has not yet been decided. Historically offered programs – Subject to reopening. This platform preserves our structured portal workflow for students, faculty, parents, and centre leadership should operations resume, and welcomes enquiries online.
+              The centre is currently closed, admissions and classes are not active, and reopening has not yet been decided. This website honours that family heritage and preserves a structured platform should classes resume in the future.
             </p>
           </div>
           <div className="lg:col-span-6">
@@ -98,6 +99,8 @@ export function TopicShowcasePage({
   canonicalPath,
   highlights,
 }: TopicPageProps) {
+  const { settings } = useAuth();
+  const admissionMeta = getAdmissionBadgeMeta(resolveAdmissionStatus(settings));
   usePageMeta({
     title: `${title} | Sri Gayatri Tuition Center`,
     description,
@@ -119,7 +122,7 @@ export function TopicShowcasePage({
             <p className="mt-5 text-base text-slate-600 leading-relaxed">{description}</p>
             <div className="mt-5 p-3.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
               <strong className="text-[#0B1F3A]">Historically offered programs – Subject to reopening.</strong>{' '}
-              Admissions are currently closed. Enquiries submitted online are for future updates only.
+              Current status: {admissionMeta.label}. No fees or classes are active unless officially announced.
             </div>
             {gradeInfo && (
               <p className="mt-4 text-sm text-slate-700">
@@ -128,10 +131,10 @@ export function TopicShowcasePage({
             )}
             <div className="mt-7 flex flex-wrap gap-3">
               <Link
-                to="/enquiry"
+                to={admissionMeta.ctaHref}
                 className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] transition-colors"
               >
-                <span>Submit Enquiry</span>
+                <span>{admissionMeta.ctaLabel}</span>
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
@@ -206,6 +209,7 @@ export function TopicShowcasePage({
 
 export function ContactPage() {
   const { settings } = useAuth();
+  const admissionMeta = getAdmissionBadgeMeta(resolveAdmissionStatus(settings));
   usePageMeta({
     title: 'Contact | Sri Gayatri Tuition Center',
     description:
@@ -257,10 +261,10 @@ export function ContactPage() {
             </p>
           </div>
           <Link
-            to="/enquiry"
+            to={admissionMeta.ctaHref}
             className="px-5 py-2.5 text-sm font-medium bg-[#C8A24A] text-[#0B1F3A] rounded-lg hover:bg-[#D4B15C] transition-colors whitespace-nowrap"
           >
-            Open Enquiry Form
+            {admissionMeta.ctaLabel}
           </Link>
         </div>
       </div>

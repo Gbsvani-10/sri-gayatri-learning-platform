@@ -11,9 +11,32 @@ export type UserRole = 'pending' | 'student' | 'teacher' | 'parent' | 'admin' | 
 export type RequestedRole = 'student' | 'teacher' | 'parent' | 'head';
 export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
 
+export type AdmissionStatus = 'closed' | 'open' | 'full';
+export type PreferredLanguage = 'english' | 'telugu' | 'both';
+export type LearningMode = 'individual' | 'group' | 'undecided';
+export type LearningMethod = 'offline' | 'online' | 'undecided';
+
+export interface LevelNumberMap {
+  kindergarten: number;
+  primary: number;
+  school: number;
+  intermediate: number;
+  undergraduate: number;
+  postgraduate: number;
+}
+
 export interface CentreSettings {
   admissionsOpen: boolean;
   classesRunning: boolean;
+  admissionStatus?: AdmissionStatus;
+  interestRegistrationEnabled?: boolean;
+  waitingListEnabled?: boolean;
+  offlinePaymentsEnabled?: boolean;
+  onlinePaymentsEnabled?: boolean;
+  intakeCapacityTotal?: number;
+  enrolledCount?: number;
+  levelCapacities?: LevelNumberMap;
+  levelEnrolledCounts?: LevelNumberMap;
   statusLabel: string;
   statusMessage: string;
   academicYear: string;
@@ -49,14 +72,103 @@ export interface AdminUser {
 
 export interface EnquiryRecord {
   id: string;
+  enquiryCode?: string;
   fullName: string;
-  email: string;
+  parentName?: string;
+  email?: string;
   phone: string;
   educationLevel: EducationLevel;
+  currentClass?: string;
   subject: string;
+  preferredLanguage?: PreferredLanguage;
+  learningMode?: LearningMode;
+  learningMethod?: LearningMethod;
+  consentToContact?: boolean;
   message: string;
   status: 'new' | 'contacted' | 'closed';
   createdAt?: Timestamp;
+}
+
+export interface AdmissionApplicationRecord {
+  id: string;
+  applicationCode: string;
+  studentName: string;
+  parentName: string;
+  contactPhone: string;
+  email?: string;
+  educationLevel: EducationLevel;
+  currentClass: string;
+  subjectsInterested: string;
+  preferredLanguage: PreferredLanguage;
+  learningMode: LearningMode;
+  learningMethod: LearningMethod;
+  consentToContact: boolean;
+  message?: string;
+  status: 'pending' | 'approved' | 'rejected' | 'more_info_requested' | 'enrolled';
+  reviewNotes?: string;
+  assignedBatchId?: string;
+  assignedTeacherId?: string;
+  linkedStudentRecordId?: string;
+  submittedByUid?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface WaitingListRecord {
+  id: string;
+  waitlistCode: string;
+  studentName: string;
+  parentName: string;
+  contactPhone: string;
+  email?: string;
+  educationLevel: EducationLevel;
+  currentClass?: string;
+  subjectsInterested?: string;
+  preferredLanguage: PreferredLanguage;
+  learningMode: LearningMode;
+  learningMethod: LearningMethod;
+  consentToContact: boolean;
+  message?: string;
+  status: 'waiting' | 'contacted' | 'converted' | 'removed';
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface StudentRecord {
+  id: string;
+  studentId: string;
+  fullName: string;
+  educationLevel: EducationLevel;
+  currentClass?: string;
+  subjects: string[];
+  preferredLanguage: PreferredLanguage;
+  learningMode: LearningMode;
+  learningMethod: LearningMethod;
+  guardianName?: string;
+  guardianPhone?: string;
+  email?: string;
+  phone?: string;
+  hasAuthAccount: boolean;
+  authUid?: string;
+  status: 'active' | 'inactive' | 'graduated' | 'withdrawn';
+  enrollmentSource: 'manual' | 'application' | 'portal';
+  notes?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PublicTeacherProfile {
+  id: string;
+  teacherId: string;
+  displayName: string;
+  photoUrl?: string;
+  qualifications: string;
+  experience: string;
+  subjects: string[];
+  educationLevels: EducationLevel[];
+  methodology: string;
+  isPublic: boolean;
+  updatedAt?: Timestamp;
 }
 
 export interface CourseRecord {
@@ -76,6 +188,7 @@ export interface CourseRecord {
 export interface ClassBatch {
   id: string;
   name: string;
+  sectionName?: string;
   courseId: string;
   courseTitle: string;
   subject: string;
@@ -87,7 +200,9 @@ export interface ClassBatch {
   room: string;
   academicYear: string;
   maxStudents: number;
+  enrolledCount?: number;
   isActive: boolean;
+  isArchived?: boolean;
   createdAt?: Timestamp;
 }
 
@@ -209,7 +324,7 @@ export interface FeePaymentRecord {
   amount: number;
   method: 'razorpay' | 'upi' | 'cash' | 'bank_transfer' | 'cheque';
   referenceId: string;
-  status: 'pending_verification' | 'verified' | 'rejected' | 'refunded';
+  status: 'pending_verification' | 'verified' | 'failed' | 'rejected' | 'refunded';
   receiptNumber: string;
   notes?: string;
   createdAt?: Timestamp;

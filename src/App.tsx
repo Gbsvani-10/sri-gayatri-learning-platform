@@ -96,7 +96,9 @@ export default function App() {
               <Route path="/about" element={<AboutPage />} />
               <Route path="/courses" element={<CoursesPage />} />
               <Route path="/contact" element={<ContactPage />} />
-              <Route path="/enquiry" element={<EnquiryPage />} />
+              <Route path="/enquiry" element={<EnquiryPage mode="interest" />} />
+              <Route path="/apply" element={<EnquiryPage mode="application" />} />
+              <Route path="/waiting-list" element={<EnquiryPage mode="waitlist" />} />
               <Route path="/get-started" element={<GetStartedPage />} />
 
               <Route

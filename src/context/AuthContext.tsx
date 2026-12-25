@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import type { User } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { BOOTSTRAPPED_HEAD_EMAIL, DEFAULT_CENTRE_SETTINGS } from '../lib/constants';
+import { BOOTSTRAPPED_HEAD_EMAIL, DEFAULT_CENTRE_SETTINGS, EMPTY_LEVEL_COUNTS } from '../lib/constants';
+import { resolveAdmissionStatus } from '../lib/admissions';
 import { isResetNonEnumeratingCode } from '../lib/authHelpers';
-import type { CentreSettings, RequestedRole, UserProfile } from '../lib/types';
+import type { AdmissionStatus, CentreSettings, LevelNumberMap, RequestedRole, UserProfile } from '../lib/types';
 
 interface AuthContextValue {
   user: User | null;
@@ -58,6 +59,9 @@ function loadFirebaseModules(): Promise<FirebaseModules> {
 type FirestoreRestField = {
   stringValue?: string;
   booleanValue?: boolean;
+  integerValue?: string;
+  doubleValue?: number;
+  mapValue?: { fields?: Record<string, FirestoreRestField> };
 };
 
 function readRestString(fields: Record<string, FirestoreRestField>, key: string, fallback: string): string {
@@ -68,6 +72,32 @@ function readRestString(fields: Record<string, FirestoreRestField>, key: string,
 function readRestBool(fields: Record<string, FirestoreRestField>, key: string, fallback: boolean): boolean {
   const val = fields[key]?.booleanValue;
   return typeof val === 'boolean' ? val : fallback;
+}
+
+function readRestNumber(fields: Record<string, FirestoreRestField>, key: string, fallback: number): number {
+  const entry = fields[key];
+  if (!entry) return fallback;
+  if (typeof entry.doubleValue === 'number' && Number.isFinite(entry.doubleValue)) {
+    return Math.max(0, entry.doubleValue);
+  }
+  if (typeof entry.integerValue === 'string') {
+    const parsed = Number(entry.integerValue);
+    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+  }
+  return fallback;
+}
+
+function readRestLevelMap(fields: Record<string, FirestoreRestField>, key: string): LevelNumberMap {
+  const nested = fields[key]?.mapValue?.fields;
+  if (!nested) return { ...EMPTY_LEVEL_COUNTS };
+  return {
+    kindergarten: readRestNumber(nested, 'kindergarten', 0),
+    primary: readRestNumber(nested, 'primary', 0),
+    school: readRestNumber(nested, 'school', 0),
+    intermediate: readRestNumber(nested, 'intermediate', 0),
+    undergraduate: readRestNumber(nested, 'undergraduate', 0),
+    postgraduate: readRestNumber(nested, 'postgraduate', 0),
+  };
 }
 
 async function fetchPublicSettingsRest(): Promise<CentreSettings> {
@@ -81,9 +111,40 @@ async function fetchPublicSettingsRest(): Promise<CentreSettings> {
   if (!fields) {
     return DEFAULT_CENTRE_SETTINGS;
   }
+  const admissionsOpen = readRestBool(fields, 'admissionsOpen', DEFAULT_CENTRE_SETTINGS.admissionsOpen);
+  const rawStatus = readRestString(fields, 'admissionStatus', '') as AdmissionStatus | '';
+  const admissionStatus = resolveAdmissionStatus({
+    admissionStatus: rawStatus === 'open' || rawStatus === 'full' || rawStatus === 'closed' ? rawStatus : undefined,
+    admissionsOpen,
+  });
   return {
-    admissionsOpen: readRestBool(fields, 'admissionsOpen', DEFAULT_CENTRE_SETTINGS.admissionsOpen),
+    admissionsOpen: admissionStatus === 'open',
     classesRunning: readRestBool(fields, 'classesRunning', DEFAULT_CENTRE_SETTINGS.classesRunning),
+    admissionStatus,
+    interestRegistrationEnabled: readRestBool(
+      fields,
+      'interestRegistrationEnabled',
+      DEFAULT_CENTRE_SETTINGS.interestRegistrationEnabled ?? true,
+    ),
+    waitingListEnabled: readRestBool(
+      fields,
+      'waitingListEnabled',
+      DEFAULT_CENTRE_SETTINGS.waitingListEnabled ?? false,
+    ),
+    offlinePaymentsEnabled: readRestBool(
+      fields,
+      'offlinePaymentsEnabled',
+      DEFAULT_CENTRE_SETTINGS.offlinePaymentsEnabled ?? false,
+    ),
+    onlinePaymentsEnabled: readRestBool(
+      fields,
+      'onlinePaymentsEnabled',
+      DEFAULT_CENTRE_SETTINGS.onlinePaymentsEnabled ?? false,
+    ),
+    intakeCapacityTotal: readRestNumber(fields, 'intakeCapacityTotal', 0),
+    enrolledCount: readRestNumber(fields, 'enrolledCount', 0),
+    levelCapacities: readRestLevelMap(fields, 'levelCapacities'),
+    levelEnrolledCounts: readRestLevelMap(fields, 'levelEnrolledCounts'),
     statusLabel: readRestString(fields, 'statusLabel', DEFAULT_CENTRE_SETTINGS.statusLabel),
     statusMessage: readRestString(fields, 'statusMessage', DEFAULT_CENTRE_SETTINGS.statusMessage),
     academicYear: readRestString(fields, 'academicYear', DEFAULT_CENTRE_SETTINGS.academicYear),

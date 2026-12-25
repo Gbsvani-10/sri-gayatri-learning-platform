@@ -8,6 +8,7 @@ import {
   addDoc,
   query,
   limit,
+  runTransaction,
   serverTimestamp,
   deleteDoc,
 } from 'firebase/firestore';
@@ -26,13 +27,21 @@ import {
   X,
   Plus,
   Receipt,
+  ClipboardCheck,
+  UserCheck,
+  ArrowRightLeft,
+  Archive,
 } from 'lucide-react';
 const LazyBarChart = lazy(() => import('../../components/LazyBarChart'));
 import { PortalShell, type PortalNavItem } from '../../components/PortalShell';
 import { AiAssistantPanel } from '../../components/AiAssistantPanel';
 import { ReceiptModal } from '../../components/ReceiptModal';
+import { HeadAdmissionsTab } from '../../components/head/HeadAdmissionsTab';
+import { HeadStudentRecordsTab } from '../../components/head/HeadStudentRecordsTab';
+import { HeadPublicTeachersTab } from '../../components/head/HeadPublicTeachersTab';
 import { useAuth } from '../../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { checkCapacityAllowsEnrollment, resolveAdmissionStatus } from '../../lib/admissions';
 import {
   CATALOG_FALLBACK_COURSES,
   DEFAULT_CENTRE_SETTINGS,
@@ -44,17 +53,23 @@ import {
 } from '../../lib/constants';
 import type {
   AdminUser,
+  AdmissionApplicationRecord,
+  AdmissionStatus,
   AuditLogRecord,
   CentreSettings,
   ClassBatch,
   CourseRecord,
   EducationLevel,
   EnquiryRecord,
+  EnrollmentRecord,
   FeeAccountRecord,
   FeePaymentRecord,
+  PublicTeacherProfile,
+  StudentRecord,
   TeacherRateRecord,
   TeachingSessionRecord,
   UserProfile,
+  WaitingListRecord,
 } from '../../lib/types';
 
 export function HeadPortal() {
@@ -67,15 +82,20 @@ export function HeadPortal() {
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [enquiries, setEnquiries] = useState<EnquiryRecord[]>([]);
+  const [applications, setApplications] = useState<AdmissionApplicationRecord[]>([]);
+  const [waitingList, setWaitingList] = useState<WaitingListRecord[]>([]);
+  const [studentRecords, setStudentRecords] = useState<StudentRecord[]>([]);
+  const [publicTeachers, setPublicTeachers] = useState<PublicTeacherProfile[]>([]);
   const [courses, setCourses] = useState<CourseRecord[]>([]);
   const [classes, setClasses] = useState<ClassBatch[]>([]);
+  const [enrollments, setEnrollments] = useState<EnrollmentRecord[]>([]);
   const [feeAccounts, setFeeAccounts] = useState<FeeAccountRecord[]>([]);
   const [payments, setPayments] = useState<FeePaymentRecord[]>([]);
   const [teacherRates, setTeacherRates] = useState<TeacherRateRecord[]>([]);
   const [sessions, setSessions] = useState<TeachingSessionRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
 
-  // Forms
+  // Forms (no hardcoded fictional schedules, rooms, sizes, fees, or rates)
   const [settingsForm, setSettingsForm] = useState<CentreSettings>(settings);
   const [courseForm, setCourseForm] = useState({
     code: '',
@@ -89,18 +109,20 @@ export function HeadPortal() {
   });
   const [classForm, setClassForm] = useState({
     name: '',
+    sectionName: '',
     courseId: '',
     subject: '',
     teacherId: '',
     mode: 'group' as 'individual' | 'group',
-    scheduleText: 'Mon/Wed/Fri · 5:30 PM – 7:00 PM',
-    room: 'Room A',
-    maxStudents: 12,
+    scheduleText: '',
+    room: '',
+    maxStudents: 0,
   });
   const [enrollForm, setEnrollForm] = useState({ classId: '', studentId: '' });
+  const [transferForm, setTransferForm] = useState({ studentId: '', fromClassId: '', toClassId: '' });
   const [linkForm, setLinkForm] = useState({ parentId: '', studentId: '', relationship: 'Parent' });
-  const [feeForm, setFeeForm] = useState({ studentId: '', courseTitle: '', totalFee: 25000, nextDueDate: '' });
-  const [rateForm, setRateForm] = useState({ teacherId: '', rateType: 'per_class' as 'per_class' | 'per_hour', rateAmount: 600 });
+  const [feeForm, setFeeForm] = useState({ studentId: '', courseTitle: '', totalFee: 0, nextDueDate: '' });
+  const [rateForm, setRateForm] = useState({ teacherId: '', rateType: 'per_class' as 'per_class' | 'per_hour', rateAmount: 0 });
   const [adminForm, setAdminForm] = useState({ uid: '', email: '', displayName: '', title: 'Academic Coordinator' });
 
   const showToast = (msg: string) => {
@@ -135,8 +157,13 @@ export function HeadPortal() {
         profSnap,
         adminSnap,
         enqSnap,
+        appSnap,
+        wlSnap,
+        stuRecSnap,
+        pubTeacherSnap,
         courseSnap,
         classSnap,
+        enrSnap,
         feeSnap,
         paySnap,
         rateSnap,
@@ -146,8 +173,13 @@ export function HeadPortal() {
         getDocs(query(collection(db, 'profiles'), limit(100))),
         getDocs(query(collection(db, 'admins'), limit(50))),
         getDocs(query(collection(db, 'enquiries'), limit(100))),
+        getDocs(query(collection(db, 'admissionApplications'), limit(100))),
+        getDocs(query(collection(db, 'waitingList'), limit(100))),
+        getDocs(query(collection(db, 'studentRecords'), limit(100))),
+        getDocs(query(collection(db, 'teacherProfilesPublic'), limit(50))),
         getDocs(query(collection(db, 'courses'), limit(100))),
         getDocs(query(collection(db, 'classes'), limit(100))),
+        getDocs(query(collection(db, 'enrollments'), limit(200))),
         getDocs(query(collection(db, 'feeAccounts'), limit(100))),
         getDocs(query(collection(db, 'payments'), limit(100))),
         getDocs(query(collection(db, 'teacherRates'), limit(100))),
@@ -158,8 +190,13 @@ export function HeadPortal() {
       setProfiles(profSnap.docs.map((d) => d.data() as UserProfile));
       setAdmins(adminSnap.docs.map((d) => d.data() as AdminUser));
       setEnquiries(enqSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EnquiryRecord, 'id'>) })));
+      setApplications(appSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdmissionApplicationRecord, 'id'>) })));
+      setWaitingList(wlSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WaitingListRecord, 'id'>) })));
+      setStudentRecords(stuRecSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) })));
+      setPublicTeachers(pubTeacherSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PublicTeacherProfile, 'id'>) })));
       setCourses(courseSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CourseRecord, 'id'>) })));
       setClasses(classSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ClassBatch, 'id'>) })));
+      setEnrollments(enrSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EnrollmentRecord, 'id'>) })));
       setFeeAccounts(feeSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FeeAccountRecord, 'id'>) })));
       setPayments(paySnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FeePaymentRecord, 'id'>) })));
       setTeacherRates(rateSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TeacherRateRecord, 'id'>) })));
@@ -185,10 +222,17 @@ export function HeadPortal() {
   }, [settings]);
 
   const students = profiles.filter((p) => p.role === 'student' || p.requestedRole === 'student');
+  const allSelectableStudents = [
+    ...students.map((s) => ({ id: s.uid, name: s.displayName, label: `${s.displayName} (Portal · ${s.email})` })),
+    ...studentRecords
+      .filter((r) => !students.some((s) => s.uid === r.studentId))
+      .map((r) => ({ id: r.studentId, name: r.fullName, label: `${r.fullName} (Offline · ${r.studentId})` })),
+  ];
   const teachers = profiles.filter((p) => p.role === 'teacher' || p.requestedRole === 'teacher');
   const parents = profiles.filter((p) => p.role === 'parent' || p.requestedRole === 'parent');
   const pendingUsers = profiles.filter((p) => p.status === 'pending');
   const newEnquiries = enquiries.filter((e) => e.status === 'new');
+  const pendingApps = applications.filter((a) => a.status === 'pending');
   const pendingPayments = payments.filter((p) => p.status === 'pending_verification');
 
   const totalCollected = payments.filter((p) => p.status === 'verified').reduce((s, p) => s + p.amount, 0);
@@ -197,9 +241,12 @@ export function HeadPortal() {
 
   const navItems: PortalNavItem[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'admissions', label: 'Admissions', icon: ClipboardCheck, count: pendingApps.length },
+    { id: 'studentRecords', label: 'Student Records', icon: UserCheck, count: studentRecords.length },
     { id: 'users', label: 'Users & Approvals', icon: Users, count: pendingUsers.length },
     { id: 'enquiries', label: 'Enquiries', icon: Mail, count: newEnquiries.length },
     { id: 'academics', label: 'Courses & Classes', icon: BookOpen },
+    { id: 'publicTeachers', label: 'Public Teachers', icon: GraduationCap },
     { id: 'linking', label: 'Parent Linking', icon: Link2 },
     { id: 'fees', label: 'Fee Management', icon: Wallet, count: pendingPayments.length },
     { id: 'compensation', label: 'Teacher Compensation', icon: GraduationCap },
@@ -323,74 +370,159 @@ export function HeadPortal() {
     if (!course) return;
     const ref = await addDoc(collection(db, 'classes'), {
       name: classForm.name.trim(),
+      ...(classForm.sectionName.trim() ? { sectionName: classForm.sectionName.trim() } : {}),
       courseId: course.id,
       courseTitle: course.title,
       subject: classForm.subject.trim(),
       level: course.level,
       teacherId: teacher?.uid || user?.uid || 'unassigned',
-      teacherName: teacher?.displayName || 'Assigned Faculty',
+      teacherName: teacher?.displayName || 'Unassigned',
       mode: classForm.mode,
       scheduleText: classForm.scheduleText.trim(),
       room: classForm.room.trim(),
       academicYear: settings.academicYear,
-      maxStudents: Number(classForm.maxStudents),
+      maxStudents: Math.max(0, Number(classForm.maxStudents) || 0),
+      enrolledCount: 0,
       isActive: true,
+      isArchived: false,
       createdAt: serverTimestamp(),
     });
     await logAction('class_created', 'classes', ref.id, classForm.name);
-    setClassForm({ ...classForm, name: '', subject: '' });
+    setClassForm({ ...classForm, name: '', sectionName: '', subject: '', scheduleText: '', room: '', maxStudents: 0 });
     showToast('Class batch created.');
+    await loadAll();
+  };
+
+  const handleToggleArchiveBatch = async (cls: ClassBatch) => {
+    const nextArchived = !cls.isArchived;
+    await updateDoc(doc(db, 'classes', cls.id), {
+      isArchived: nextArchived,
+      isActive: !nextArchived,
+    });
+    await logAction(nextArchived ? 'batch_archived' : 'batch_reopened', 'classes', cls.id, cls.name);
+    showToast(`${cls.name} ${nextArchived ? 'archived' : 'reopened'}.`);
     await loadAll();
   };
 
   const handleEnrollStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     const cls = classes.find((c) => c.id === enrollForm.classId);
-    const stu = students.find((s) => s.uid === enrollForm.studentId);
+    const stu = allSelectableStudents.find((s) => s.id === enrollForm.studentId);
     if (!cls || !stu) return;
-    const id = `${cls.id}_${stu.uid}`;
-    await setDoc(doc(db, 'enrollments', id), {
-      classId: cls.id,
-      className: cls.name,
-      courseId: cls.courseId,
-      studentId: stu.uid,
-      studentName: stu.displayName,
-      teacherId: cls.teacherId,
-      status: 'active',
-      createdAt: serverTimestamp(),
-    });
-    await logAction('student_enrolled', 'enrollments', id, `${stu.displayName} enrolled in ${cls.name}`);
-    setEnrollForm({ classId: '', studentId: '' });
-    showToast(`Enrolled ${stu.displayName} in ${cls.name}.`);
+    const id = `${cls.id}_${stu.id}`;
+    const classRef = doc(db, 'classes', cls.id);
+    const enrRef = doc(db, 'enrollments', id);
+    try {
+      await runTransaction(db, async (tx) => {
+        const [classSnap, existingEnr] = await Promise.all([tx.get(classRef), tx.get(enrRef)]);
+        if (!classSnap.exists()) throw new Error('Class batch not found.');
+        const cData = classSnap.data() as ClassBatch;
+        if (cData.isArchived) throw new Error('Cannot enroll into an archived batch.');
+        if (existingEnr.exists()) throw new Error('Student is already enrolled in this batch.');
+        const capCheck = checkCapacityAllowsEnrollment({
+          batchCapacity: Math.max(0, Number(cData.maxStudents ?? 0)),
+          batchEnrolled: Math.max(0, Number(cData.enrolledCount ?? 0)),
+        });
+        if (!capCheck.allowed) throw new Error(capCheck.reason || 'Batch is full.');
+        tx.set(enrRef, {
+          classId: cls.id,
+          className: cData.name,
+          courseId: cData.courseId,
+          studentId: stu.id,
+          studentName: stu.name,
+          teacherId: cData.teacherId,
+          status: 'active',
+          createdAt: serverTimestamp(),
+        });
+        tx.update(classRef, { enrolledCount: Math.max(0, Number(cData.enrolledCount ?? 0)) + 1 });
+      });
+      await logAction('student_enrolled', 'enrollments', id, `${stu.name} enrolled in ${cls.name}`);
+      setEnrollForm({ classId: '', studentId: '' });
+      showToast(`Enrolled ${stu.name} in ${cls.name}.`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Enrollment failed.');
+    }
+  };
+
+  const handleTransferStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const { studentId, fromClassId, toClassId } = transferForm;
+    if (!studentId || !fromClassId || !toClassId || fromClassId === toClassId) return;
+    const stu = allSelectableStudents.find((s) => s.id === studentId);
+    const fromRef = doc(db, 'classes', fromClassId);
+    const toRef = doc(db, 'classes', toClassId);
+    const oldEnrRef = doc(db, 'enrollments', `${fromClassId}_${studentId}`);
+    const newEnrRef = doc(db, 'enrollments', `${toClassId}_${studentId}`);
+    try {
+      await runTransaction(db, async (tx) => {
+        const [fromSnap, toSnap, oldEnrSnap, newEnrSnap] = await Promise.all([
+          tx.get(fromRef),
+          tx.get(toRef),
+          tx.get(oldEnrRef),
+          tx.get(newEnrRef),
+        ]);
+        if (!fromSnap.exists() || !toSnap.exists()) throw new Error('Source or target batch not found.');
+        if (!oldEnrSnap.exists()) throw new Error('Student is not currently enrolled in the source batch.');
+        if (newEnrSnap.exists()) throw new Error('Student is already enrolled in the target batch.');
+        const fromData = fromSnap.data() as ClassBatch;
+        const toData = toSnap.data() as ClassBatch;
+        if (toData.isArchived) throw new Error('Target batch is archived.');
+        const capCheck = checkCapacityAllowsEnrollment({
+          batchCapacity: Math.max(0, Number(toData.maxStudents ?? 0)),
+          batchEnrolled: Math.max(0, Number(toData.enrolledCount ?? 0)),
+        });
+        if (!capCheck.allowed) throw new Error(capCheck.reason || 'Target batch is full.');
+        tx.delete(oldEnrRef);
+        tx.set(newEnrRef, {
+          classId: toClassId,
+          className: toData.name,
+          courseId: toData.courseId,
+          studentId,
+          studentName: stu?.name || (oldEnrSnap.data() as EnrollmentRecord).studentName,
+          teacherId: toData.teacherId,
+          status: 'active',
+          createdAt: serverTimestamp(),
+        });
+        tx.update(fromRef, { enrolledCount: Math.max(0, Number(fromData.enrolledCount ?? 1) - 1) });
+        tx.update(toRef, { enrolledCount: Math.max(0, Number(toData.enrolledCount ?? 0)) + 1 });
+      });
+      await logAction('student_transferred', 'enrollments', `${toClassId}_${studentId}`, `${fromClassId} -> ${toClassId}`);
+      setTransferForm({ studentId: '', fromClassId: '', toClassId: '' });
+      showToast('Student transferred between batches atomically.');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Transfer failed.');
+    }
   };
 
   const handleLinkParent = async (e: React.FormEvent) => {
     e.preventDefault();
     const parent = parents.find((p) => p.uid === linkForm.parentId);
-    const stu = students.find((s) => s.uid === linkForm.studentId);
+    const stu = allSelectableStudents.find((s) => s.id === linkForm.studentId);
     if (!parent || !stu) return;
-    const id = `${parent.uid}_${stu.uid}`;
+    const id = `${parent.uid}_${stu.id}`;
     await setDoc(doc(db, 'parentStudentLinks', id), {
       parentId: parent.uid,
       parentName: parent.displayName,
-      studentId: stu.uid,
-      studentName: stu.displayName,
+      studentId: stu.id,
+      studentName: stu.name,
       relationship: linkForm.relationship.trim() || 'Parent',
       createdAt: serverTimestamp(),
     });
-    await logAction('parent_linked', 'parentStudentLinks', id, `${parent.displayName} linked to ${stu.displayName}`);
+    await logAction('parent_linked', 'parentStudentLinks', id, `${parent.displayName} linked to ${stu.name}`);
     setLinkForm({ parentId: '', studentId: '', relationship: 'Parent' });
-    showToast(`Linked ${parent.displayName} with ${stu.displayName}.`);
+    showToast(`Linked ${parent.displayName} with ${stu.name}.`);
   };
 
   const handleCreateFeeAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    const stu = students.find((s) => s.uid === feeForm.studentId);
+    const stu = allSelectableStudents.find((s) => s.id === feeForm.studentId);
     if (!stu) return;
     const total = Math.max(0, Number(feeForm.totalFee));
     const ref = await addDoc(collection(db, 'feeAccounts'), {
-      studentId: stu.uid,
-      studentName: stu.displayName,
+      studentId: stu.id,
+      studentName: stu.name,
       courseTitle: feeForm.courseTitle.trim(),
       academicYear: settings.academicYear,
       totalFee: total,
@@ -400,13 +532,16 @@ export function HeadPortal() {
       status: total === 0 ? 'paid' : 'pending',
       updatedAt: serverTimestamp(),
     });
-    await logAction('fee_account_created', 'feeAccounts', ref.id, `${stu.displayName} · ${formatINR(total)}`);
-    setFeeForm({ studentId: '', courseTitle: '', totalFee: 25000, nextDueDate: '' });
+    await logAction('fee_account_created', 'feeAccounts', ref.id, `${stu.name} · ${formatINR(total)}`);
+    setFeeForm({ studentId: '', courseTitle: '', totalFee: 0, nextDueDate: '' });
     showToast('Student fee account created.');
     await loadAll();
   };
 
-  const handleVerifyPayment = async (payment: FeePaymentRecord, action: 'verified' | 'rejected') => {
+  const handleVerifyPayment = async (
+    payment: FeePaymentRecord,
+    action: 'verified' | 'rejected' | 'failed' | 'refunded',
+  ) => {
     await updateDoc(doc(db, 'payments', payment.id), {
       status: action,
       updatedAt: serverTimestamp(),
@@ -435,7 +570,7 @@ export function HeadPortal() {
     }
 
     await logAction(`payment_${action}`, 'payments', payment.id, `${payment.receiptNumber} · ${formatINR(payment.amount)}`);
-    showToast(`Payment ${action}.`);
+    showToast(`Payment marked ${action}.`);
     await loadAll();
   };
 
@@ -482,13 +617,16 @@ export function HeadPortal() {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const resolved = resolveAdmissionStatus(settingsForm);
     await setDoc(doc(db, 'settings', 'public'), {
       ...DEFAULT_CENTRE_SETTINGS,
       ...settingsForm,
+      admissionStatus: resolved,
+      admissionsOpen: resolved === 'open',
       updatedAt: serverTimestamp(),
     });
     await refreshSettings();
-    await logAction('settings_updated', 'settings', 'public', `admissionsOpen=${settingsForm.admissionsOpen}`);
+    await logAction('settings_updated', 'settings', 'public', `admissionStatus=${resolved}`);
     showToast('Centre operational status saved.');
   };
 
@@ -574,6 +712,38 @@ export function HeadPortal() {
                 </div>
               </div>
             </div>
+          )}
+
+          {activeTab === 'admissions' && (
+            <HeadAdmissionsTab
+              settings={settings}
+              enquiries={enquiries}
+              applications={applications}
+              waitingList={waitingList}
+              classes={classes}
+              onRefresh={loadAll}
+              onSettingsSaved={refreshSettings}
+              onToast={showToast}
+              logAction={logAction}
+            />
+          )}
+
+          {activeTab === 'studentRecords' && (
+            <HeadStudentRecordsTab
+              studentRecords={studentRecords}
+              onRefresh={loadAll}
+              onToast={showToast}
+              logAction={logAction}
+            />
+          )}
+
+          {activeTab === 'publicTeachers' && (
+            <HeadPublicTeachersTab
+              teacherProfiles={publicTeachers}
+              onRefresh={loadAll}
+              onToast={showToast}
+              logAction={logAction}
+            />
           )}
 
           {activeTab === 'users' && (
@@ -727,14 +897,17 @@ export function HeadPortal() {
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <form onSubmit={(e) => void handleCreateClass(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
                   <h2 className="font-display text-lg font-semibold text-[#0B1F3A] mb-2">Create Class / Batch</h2>
-                  <input required placeholder="Batch Name (e.g. Inter MPC Batch A)" value={classForm.name} onChange={(e) => setClassForm({ ...classForm, name: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  <div className="grid grid-cols-2 gap-3">
+                    <input required placeholder="Batch Name *" value={classForm.name} onChange={(e) => setClassForm({ ...classForm, name: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                    <input placeholder="Section (optional)" value={classForm.sectionName} onChange={(e) => setClassForm({ ...classForm, sectionName: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  </div>
                   <select required value={classForm.courseId} onChange={(e) => setClassForm({ ...classForm, courseId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
                     <option value="">Select Course</option>
                     {courses.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
                   </select>
                   <input required placeholder="Primary Subject" value={classForm.subject} onChange={(e) => setClassForm({ ...classForm, subject: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
                   <select value={classForm.teacherId} onChange={(e) => setClassForm({ ...classForm, teacherId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                    <option value="">Assign Teacher</option>
+                    <option value="">Assign Teacher (optional)</option>
                     {teachers.map((t) => <option key={t.uid} value={t.uid}>{t.displayName}</option>)}
                   </select>
                   <div className="grid grid-cols-2 gap-3">
@@ -742,36 +915,99 @@ export function HeadPortal() {
                       <option value="group">Group Batch</option>
                       <option value="individual">Individual (1:1)</option>
                     </select>
-                    <input type="number" min={1} value={classForm.maxStudents} onChange={(e) => setClassForm({ ...classForm, maxStudents: Number(e.target.value) })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                    <input type="number" min={0} placeholder="Capacity (0 = unset)" value={classForm.maxStudents} onChange={(e) => setClassForm({ ...classForm, maxStudents: Number(e.target.value) })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
                   </div>
-                  <input placeholder="Schedule (e.g. Mon/Wed/Fri 6:00 PM)" value={classForm.scheduleText} onChange={(e) => setClassForm({ ...classForm, scheduleText: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  <div className="grid grid-cols-2 gap-3">
+                    <input placeholder="Schedule (optional)" value={classForm.scheduleText} onChange={(e) => setClassForm({ ...classForm, scheduleText: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                    <input placeholder="Room / Mode (optional)" value={classForm.room} onChange={(e) => setClassForm({ ...classForm, room: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  </div>
                   <button type="submit" className="w-full py-2.5 text-sm font-medium bg-[#1D4ED8] text-white rounded-lg cursor-pointer">
                     Create Batch
                   </button>
                 </form>
 
-                <form onSubmit={(e) => void handleEnrollStudent(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-                  <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Enroll Student in Class</h2>
-                  <select required value={enrollForm.classId} onChange={(e) => setEnrollForm({ ...enrollForm, classId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                    <option value="">Select Class Batch</option>
-                    {classes.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.teacherName})</option>)}
-                  </select>
-                  <select required value={enrollForm.studentId} onChange={(e) => setEnrollForm({ ...enrollForm, studentId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                    <option value="">Select Student</option>
-                    {students.map((s) => <option key={s.uid} value={s.uid}>{s.displayName} ({s.email})</option>)}
-                  </select>
-                  <button type="submit" className="w-full py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
-                    Enroll Student
-                  </button>
-                  <div className="pt-4 border-t border-slate-200">
-                    <p className="text-xs font-semibold text-slate-500 mb-2">Active Classes ({classes.length})</p>
-                    <ul className="space-y-1.5 text-xs text-slate-700 max-h-40 overflow-y-auto">
-                      {classes.map((c) => (
-                        <li key={c.id}>{c.name} · {LEVEL_LABELS[c.level]} · {c.subject} · {c.teacherName}</li>
+                <div className="space-y-6">
+                  <form onSubmit={(e) => void handleEnrollStudent(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+                    <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Enroll Student in Batch</h2>
+                    <select required value={enrollForm.classId} onChange={(e) => setEnrollForm({ ...enrollForm, classId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                      <option value="">Select Class Batch</option>
+                      {classes.filter((c) => !c.isArchived).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} {c.sectionName ? `(${c.sectionName})` : ''} [{c.enrolledCount ?? 0}/{c.maxStudents || '∞'}]
+                        </option>
                       ))}
-                    </ul>
-                  </div>
-                </form>
+                    </select>
+                    <select required value={enrollForm.studentId} onChange={(e) => setEnrollForm({ ...enrollForm, studentId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                      <option value="">Select Student (Portal or Offline)</option>
+                      {allSelectableStudents.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                    <button type="submit" className="w-full py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
+                      Enroll Student
+                    </button>
+                  </form>
+
+                  <form onSubmit={(e) => void handleTransferStudent(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+                    <h2 className="font-display text-base font-semibold text-[#0B1F3A] flex items-center gap-2">
+                      <ArrowRightLeft className="w-4 h-4 text-[#1D4ED8]" /> Transfer Student Between Batches
+                    </h2>
+                    <select required value={transferForm.studentId} onChange={(e) => setTransferForm({ ...transferForm, studentId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                      <option value="">Select Student</option>
+                      {allSelectableStudents.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                    <div className="grid grid-cols-2 gap-3">
+                      <select required value={transferForm.fromClassId} onChange={(e) => setTransferForm({ ...transferForm, fromClassId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                        <option value="">From Batch</option>
+                        {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                      <select required value={transferForm.toClassId} onChange={(e) => setTransferForm({ ...transferForm, toClassId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                        <option value="">To Batch</option>
+                        {classes.filter((c) => !c.isArchived).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </div>
+                    <button type="submit" className="w-full py-2 text-xs font-medium border border-[#0B1F3A] text-[#0B1F3A] rounded-lg hover:bg-slate-50 cursor-pointer">
+                      Transfer Atomically
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="p-5 border-b border-slate-200">
+                  <h3 className="font-display text-base font-semibold text-[#0B1F3A]">Batches &amp; Rosters ({classes.length})</h3>
+                </div>
+                <div className="divide-y divide-slate-200">
+                  {classes.length === 0 ? (
+                    <p className="p-6 text-sm text-slate-500">No batches created yet.</p>
+                  ) : (
+                    classes.map((c) => {
+                      const roster = enrollments.filter((e) => e.classId === c.id && e.status === 'active');
+                      return (
+                        <div key={c.id} className="p-5 flex flex-wrap items-start justify-between gap-4 text-sm">
+                          <div className="space-y-1">
+                            <p className="font-medium text-[#0B1F3A]">
+                              {c.name} {c.sectionName ? `· ${c.sectionName}` : ''}
+                              {c.isArchived && <span className="ml-2 text-xs text-amber-800">(Archived)</span>}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              {LEVEL_LABELS[c.level]} · {c.subject} · {c.teacherName} · {roster.length} enrolled / {c.maxStudents || '∞'} cap
+                              {c.scheduleText ? ` · ${c.scheduleText}` : ''}
+                            </p>
+                            {roster.length > 0 && (
+                              <p className="text-xs text-slate-600">Roster: {roster.map((r) => r.studentName).join(', ')}</p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleArchiveBatch(c)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Archive className="w-3.5 h-3.5" /> {c.isArchived ? 'Reopen Batch' : 'Archive Batch'}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -788,8 +1024,8 @@ export function HeadPortal() {
                   {parents.map((p) => <option key={p.uid} value={p.uid}>{p.displayName} ({p.email})</option>)}
                 </select>
                 <select required value={linkForm.studentId} onChange={(e) => setLinkForm({ ...linkForm, studentId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2.5 bg-white">
-                  <option value="">Select Student Account</option>
-                  {students.map((s) => <option key={s.uid} value={s.uid}>{s.displayName} ({s.email})</option>)}
+                  <option value="">Select Student (Portal or Offline STU-...)</option>
+                  {allSelectableStudents.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
                 </select>
                 <input placeholder="Relationship (e.g. Father, Mother, Guardian)" value={linkForm.relationship} onChange={(e) => setLinkForm({ ...linkForm, relationship: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2.5" />
                 <button type="submit" className="px-5 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
@@ -805,8 +1041,8 @@ export function HeadPortal() {
                 <div>
                   <label className="block text-xs text-slate-600 mb-1">Student</label>
                   <select required value={feeForm.studentId} onChange={(e) => setFeeForm({ ...feeForm, studentId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                    <option value="">Choose student</option>
-                    {students.map((s) => <option key={s.uid} value={s.uid}>{s.displayName}</option>)}
+                    <option value="">Choose student (Portal or Offline)</option>
+                    {allSelectableStudents.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
                   </select>
                 </div>
                 <div>
@@ -855,12 +1091,16 @@ export function HeadPortal() {
                             </td>
                             <td className="py-3 px-5 text-right font-mono tabular-nums">{formatINR(pay.amount)}</td>
                             <td className="py-3 px-5 text-xs capitalize">{pay.status.replace('_', ' ')}</td>
-                            <td className="py-3 px-5 text-right space-x-2">
+                            <td className="py-3 px-5 text-right space-x-2 whitespace-nowrap">
                               {pay.status === 'pending_verification' && (
                                 <>
-                                  <button type="button" onClick={() => void handleVerifyPayment(pay, 'verified')} className="px-2.5 py-1 text-xs bg-emerald-700 text-white rounded cursor-pointer">Verify</button>
-                                  <button type="button" onClick={() => void handleVerifyPayment(pay, 'rejected')} className="px-2.5 py-1 text-xs bg-red-600 text-white rounded cursor-pointer">Reject</button>
+                                  <button type="button" onClick={() => void handleVerifyPayment(pay, 'verified')} className="px-2 py-1 text-xs bg-emerald-700 text-white rounded cursor-pointer">Verify</button>
+                                  <button type="button" onClick={() => void handleVerifyPayment(pay, 'failed')} className="px-2 py-1 text-xs bg-amber-600 text-white rounded cursor-pointer">Failed</button>
+                                  <button type="button" onClick={() => void handleVerifyPayment(pay, 'rejected')} className="px-2 py-1 text-xs bg-red-600 text-white rounded cursor-pointer">Reject</button>
                                 </>
+                              )}
+                              {pay.status === 'verified' && (
+                                <button type="button" onClick={() => void handleVerifyPayment(pay, 'refunded')} className="px-2 py-1 text-xs border border-slate-300 text-slate-700 rounded cursor-pointer">Refund</button>
                               )}
                               <button type="button" onClick={() => setSelectedReceipt(pay)} className="inline-flex items-center gap-1 text-xs text-[#1D4ED8] hover:underline cursor-pointer">
                                 <Receipt className="w-3.5 h-3.5" /> Receipt
@@ -992,15 +1232,29 @@ export function HeadPortal() {
           {activeTab === 'settings' && (
             <form onSubmit={(e) => void handleSaveSettings(e)} className="bg-white border border-slate-200 rounded-xl p-6 max-w-2xl space-y-5">
               <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Centre Operational Status & Contact Details</h2>
-              <div className="flex flex-wrap gap-6">
-                <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-                  <input type="checkbox" checked={settingsForm.admissionsOpen} onChange={(e) => setSettingsForm({ ...settingsForm, admissionsOpen: e.target.checked })} />
-                  <span>Admissions Open</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-                  <input type="checkbox" checked={settingsForm.classesRunning} onChange={(e) => setSettingsForm({ ...settingsForm, classesRunning: e.target.checked })} />
-                  <span>Classes Running</span>
-                </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1" htmlFor="settings-adm-status">Admission Status</label>
+                  <select
+                    id="settings-adm-status"
+                    value={resolveAdmissionStatus(settingsForm)}
+                    onChange={(e) => {
+                      const next = e.target.value as AdmissionStatus;
+                      setSettingsForm({ ...settingsForm, admissionStatus: next, admissionsOpen: next === 'open' });
+                    }}
+                    className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white"
+                  >
+                    <option value="closed">Closed</option>
+                    <option value="open">Open</option>
+                    <option value="full">Full</option>
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-end gap-5 pb-2">
+                  <label className="flex items-center gap-2 text-sm cursor-pointer">
+                    <input type="checkbox" checked={settingsForm.classesRunning} onChange={(e) => setSettingsForm({ ...settingsForm, classesRunning: e.target.checked })} />
+                    <span>Classes Running</span>
+                  </label>
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>

@@ -51,7 +51,7 @@ import type {
 } from '../../lib/types';
 
 export function StudentPortal() {
-  const { user, profile, refreshProfile, getIdToken } = useAuth();
+  const { user, profile, settings, refreshProfile, getIdToken } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState('');
@@ -477,7 +477,10 @@ export function StudentPortal() {
                   feeAccounts.map((fa) => (
                     <div key={fa.id} className="bg-white border border-slate-200 rounded-xl p-6 space-y-2 text-sm">
                       <h3 className="font-display text-lg font-semibold text-[#0B1F3A]">{fa.courseTitle}</h3>
-                      <p className="text-xs text-slate-500">{fa.academicYear} · Status: {fa.status}</p>
+                      <p className="text-xs text-slate-500">
+                        {fa.academicYear} · Status: {fa.status}
+                        {fa.nextDueDate ? ` · Due by ${fa.nextDueDate}` : ''}
+                      </p>
                       <div className="pt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
                         <div><span className="text-slate-500 block">Total</span>{formatINR(fa.totalFee)}</div>
                         <div><span className="text-slate-500 block">Paid</span>{formatINR(fa.paidAmount)}</div>
@@ -488,7 +491,7 @@ export function StudentPortal() {
                 )}
               </div>
 
-              {feeAccounts.length > 0 && (
+              {feeAccounts.length > 0 && (settings.offlinePaymentsEnabled || settings.onlinePaymentsEnabled) ? (
                 <form onSubmit={(e) => void handleRecordOfflinePayment(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
                   <h3 className="font-display text-lg font-semibold text-[#0B1F3A]">Submit Payment Reference or Online Checkout</h3>
                   <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
@@ -496,25 +499,37 @@ export function StudentPortal() {
                       <option value="">Select Fee Ledger</option>
                       {feeAccounts.map((fa) => <option key={fa.id} value={fa.id}>{fa.courseTitle}</option>)}
                     </select>
-                    <input type="number" min={1} required placeholder="Amount (INR)" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                    <select value={payForm.method} onChange={(e) => setPayForm({ ...payForm, method: e.target.value as 'upi' | 'cash' | 'bank_transfer' })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                      <option value="upi">UPI Transfer</option>
-                      <option value="bank_transfer">Bank Transfer</option>
-                      <option value="cash">Cash at Office</option>
-                    </select>
-                    <input required placeholder="UTR / Reference ID" value={payForm.referenceId} onChange={(e) => setPayForm({ ...payForm, referenceId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                    {settings.offlinePaymentsEnabled && (
+                      <>
+                        <input type="number" min={1} required placeholder="Amount (INR)" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                        <select value={payForm.method} onChange={(e) => setPayForm({ ...payForm, method: e.target.value as 'upi' | 'cash' | 'bank_transfer' })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                          <option value="upi">UPI Transfer</option>
+                          <option value="bank_transfer">Bank Transfer</option>
+                          <option value="cash">Cash at Office</option>
+                        </select>
+                        <input required placeholder="UTR / Reference ID" value={payForm.referenceId} onChange={(e) => setPayForm({ ...payForm, referenceId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                      </>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-3">
-                    <button type="submit" className="px-4 py-2 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
-                      Submit for Verification
-                    </button>
-                    <button type="button" onClick={() => void handleTryRazorpay()} className="px-4 py-2 text-sm font-medium border border-[#1D4ED8] text-[#1D4ED8] rounded-lg hover:bg-[#DBEAFE]/30 cursor-pointer">
-                      Pay via Razorpay
-                    </button>
+                    {settings.offlinePaymentsEnabled && (
+                      <button type="submit" className="px-4 py-2 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
+                        Submit for Verification
+                      </button>
+                    )}
+                    {settings.onlinePaymentsEnabled && (
+                      <button type="button" onClick={() => void handleTryRazorpay()} className="px-4 py-2 text-sm font-medium border border-[#1D4ED8] text-[#1D4ED8] rounded-lg hover:bg-[#DBEAFE]/30 cursor-pointer">
+                        Pay via Razorpay
+                      </button>
+                    )}
                   </div>
                   {rzNotice && <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">{rzNotice}</p>}
                 </form>
-              )}
+              ) : feeAccounts.length > 0 ? (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 text-xs text-slate-600">
+                  Online and offline payment submissions are currently disabled by the Tuition Center Head. Historical receipts remain visible below.
+                </div>
+              ) : null}
 
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <table className="w-full text-left text-sm">

@@ -1,18 +1,69 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, Info } from 'lucide-react';
 import { z } from 'zod';
 import { PublicLayout } from '../components/PublicLayout';
 import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
+import {
+  computeAvailableSeats,
+  computeSubmissionFingerprint,
+  generateReferenceCode,
+  getAdmissionBadgeMeta,
+  resolveAdmissionStatus,
+} from '../lib/admissions';
 import { EDUCATION_LEVEL_ORDER, LEVEL_LABELS } from '../lib/constants';
 import { usePageMeta } from '../lib/usePageMeta';
-import type { EducationLevel } from '../lib/types';
+import type { EducationLevel, LearningMethod, LearningMode, PreferredLanguage } from '../lib/types';
 
-const enquirySchema = z.object({
-  fullName: z.string().trim().min(2, 'Please enter your full name.').max(120),
-  email: z.string().trim().email('Please enter a valid email address.').max(180),
-  phone: z.string().trim().min(8, 'Please enter a valid phone number.').max(30),
+export type IntakeFormMode = 'interest' | 'application' | 'waitlist';
+
+const COOLDOWN_MS = 10 * 60 * 1000;
+const COOLDOWN_STORAGE_KEY = 'sg_intake_fingerprints';
+
+function isRecentlySubmitted(fingerprint: string): boolean {
+  try {
+    const raw = window.localStorage.getItem(COOLDOWN_STORAGE_KEY);
+    if (!raw) return false;
+    const map = JSON.parse(raw) as Record<string, number>;
+    const last = map[fingerprint];
+    return typeof last === 'number' && Date.now() - last < COOLDOWN_MS;
+  } catch {
+    return false;
+  }
+}
+
+function recordSubmission(fingerprint: string) {
+  try {
+    const raw = window.localStorage.getItem(COOLDOWN_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    const now = Date.now();
+    // Prune expired entries
+    for (const key of Object.keys(map)) {
+      if (now - map[key] > COOLDOWN_MS) delete map[key];
+    }
+    map[fingerprint] = now;
+    window.localStorage.setItem(COOLDOWN_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors in restricted browser contexts
+  }
+}
+
+const formSchema = z.object({
+  studentName: z.string().trim().min(2, 'Please enter the student name.').max(120),
+  parentName: z.string().trim().max(120),
+  contactPhone: z
+    .string()
+    .trim()
+    .min(8, 'Please enter a valid contact phone number.')
+    .max(30)
+    .refine((v) => v.replace(/\D/g, '').length >= 8, 'Phone number must include at least 8 digits.'),
+  email: z
+    .string()
+    .trim()
+    .max(180)
+    .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Please enter a valid email address or leave it blank.'),
   educationLevel: z.enum([
     'kindergarten',
     'primary',
@@ -21,59 +72,216 @@ const enquirySchema = z.object({
     'undergraduate',
     'postgraduate',
   ]),
-  subject: z.string().trim().min(2, 'Please specify the course or subject.').max(140),
-  message: z.string().trim().min(8, 'Please include a brief message.').max(1200),
+  currentClass: z.string().trim().max(80),
+  subjectsInterested: z.string().trim().min(2, 'Please specify the subjects or area of interest.').max(140),
+  preferredLanguage: z.enum(['english', 'telugu', 'both']),
+  learningMode: z.enum(['individual', 'group', 'undecided']),
+  learningMethod: z.enum(['offline', 'online', 'undecided']),
+  message: z.string().trim().max(1200),
+  consentToContact: z.boolean().refine((v) => v === true, 'Please confirm consent to be contacted.'),
 });
 
-export function EnquiryPage() {
-  const { settings } = useAuth();
+export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
+  const { settings, user } = useAuth();
+  const admissionStatus = resolveAdmissionStatus(settings);
+  const badgeMeta = getAdmissionBadgeMeta(admissionStatus);
+  const availableSeats =
+    admissionStatus === 'open'
+      ? computeAvailableSeats(settings.intakeCapacityTotal, settings.enrolledCount)
+      : null;
+
+  const isInterestAllowed = settings.interestRegistrationEnabled !== false;
+  const isApplicationAllowed = admissionStatus === 'open';
+  const isWaitlistAllowed = Boolean(settings.waitingListEnabled);
+
+  const pageMeta =
+    mode === 'application'
+      ? {
+          title: 'Apply for Admission | Sri Gayatri Tuition Center',
+          description: 'Submit an admission application to Sri Gayatri Tuition Center when admissions are officially open.',
+          canonicalPath: '/apply',
+          kicker: 'Admission Application',
+          heading: 'Apply for admission.',
+          submitLabel: 'Submit Admission Application',
+          confirmedTitle: 'Admission application submitted',
+        }
+      : mode === 'waitlist'
+        ? {
+            title: 'Join Waiting List | Sri Gayatri Tuition Center',
+            description: 'Join the Sri Gayatri Tuition Center waiting list to be contacted if a seat becomes available.',
+            canonicalPath: '/waiting-list',
+            kicker: 'Waiting List',
+            heading: 'Join the waiting list.',
+            submitLabel: 'Join Waiting List',
+            confirmedTitle: 'Added to waiting list',
+          }
+        : {
+            title: 'Register Your Interest | Sri Gayatri Tuition Center',
+            description:
+              'Register your academic interest with Sri Gayatri Tuition Center (historically in Visweswarayapuram, Andhra Pradesh) to receive updates if classes resume.',
+            canonicalPath: '/enquiry',
+            kicker: 'Interest Registration & Enquiry',
+            heading: 'Register your interest or send an enquiry.',
+            submitLabel: 'Register Your Interest',
+            confirmedTitle: 'Interest registered',
+          };
+
   usePageMeta({
-    title: 'Submit Enquiry | Sri Gayatri Tuition Center',
-    description:
-      'Submit an academic enquiry to Sri Gayatri Tuition Center (historically in Visweswarayapuram, Andhra Pradesh) to receive updates if classes resume.',
-    canonicalPath: '/enquiry',
+    title: pageMeta.title,
+    description: pageMeta.description,
+    canonicalPath: pageMeta.canonicalPath,
   });
+
   const [form, setForm] = useState({
-    fullName: '',
+    studentName: '',
+    parentName: '',
+    contactPhone: '',
     email: '',
-    phone: '',
     educationLevel: 'school' as EducationLevel,
-    subject: '',
+    currentClass: '',
+    subjectsInterested: '',
+    preferredLanguage: 'both' as PreferredLanguage,
+    learningMode: 'undecided' as LearningMode,
+    learningMethod: 'undecided' as LearningMethod,
     message: '',
+    consentToContact: false,
+    website: '', // honeypot field for basic bot filtering
   });
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [submitted, setSubmitted] = useState(false);
+  const [referenceCode, setReferenceCode] = useState<string | null>(null);
+
+  const isModeBlocked =
+    (mode === 'application' && !isApplicationAllowed) ||
+    (mode === 'waitlist' && !isWaitlistAllowed) ||
+    (mode === 'interest' && !isInterestAllowed);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    const parsed = enquirySchema.safeParse(form);
+    // Honeypot triggered: pretend success without writing anything to Firestore
+    if (form.website.trim().length > 0) {
+      setReferenceCode(generateReferenceCode(mode === 'application' ? 'APP' : mode === 'waitlist' ? 'WL' : 'ENQ'));
+      return;
+    }
+
+    const parsed = formSchema.safeParse(form);
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message || 'Please check your details and try again.');
       return;
     }
 
+    if ((mode === 'application' || mode === 'waitlist') && parsed.data.parentName.length < 2) {
+      setError('Please enter the parent or guardian name.');
+      return;
+    }
+    if (mode === 'application' && parsed.data.currentClass.length < 1) {
+      setError('Please specify the student’s current class or course.');
+      return;
+    }
+
+    const fingerprint = computeSubmissionFingerprint(
+      mode,
+      parsed.data.studentName,
+      parsed.data.contactPhone,
+      parsed.data.educationLevel,
+    );
+    if (isRecentlySubmitted(fingerprint)) {
+      setError('A similar submission was already received from this browser recently. Please wait a few minutes before submitting again.');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await addDoc(collection(db, 'enquiries'), {
-        ...parsed.data,
-        status: 'new',
-        createdAt: serverTimestamp(),
-      });
-      setSubmitted(true);
+      const data = parsed.data;
+      if (mode === 'application') {
+        const code = generateReferenceCode('APP');
+        await addDoc(collection(db, 'admissionApplications'), {
+          applicationCode: code,
+          studentName: data.studentName,
+          parentName: data.parentName,
+          contactPhone: data.contactPhone,
+          ...(data.email ? { email: data.email } : {}),
+          educationLevel: data.educationLevel,
+          currentClass: data.currentClass,
+          subjectsInterested: data.subjectsInterested,
+          preferredLanguage: data.preferredLanguage,
+          learningMode: data.learningMode,
+          learningMethod: data.learningMethod,
+          consentToContact: true,
+          ...(data.message ? { message: data.message } : {}),
+          ...(user?.uid ? { submittedByUid: user.uid } : {}),
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        recordSubmission(fingerprint);
+        setReferenceCode(code);
+      } else if (mode === 'waitlist') {
+        const code = generateReferenceCode('WL');
+        await addDoc(collection(db, 'waitingList'), {
+          waitlistCode: code,
+          studentName: data.studentName,
+          parentName: data.parentName,
+          contactPhone: data.contactPhone,
+          ...(data.email ? { email: data.email } : {}),
+          educationLevel: data.educationLevel,
+          ...(data.currentClass ? { currentClass: data.currentClass } : {}),
+          subjectsInterested: data.subjectsInterested,
+          preferredLanguage: data.preferredLanguage,
+          learningMode: data.learningMode,
+          learningMethod: data.learningMethod,
+          consentToContact: true,
+          ...(data.message ? { message: data.message } : {}),
+          status: 'waiting',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        recordSubmission(fingerprint);
+        setReferenceCode(code);
+      } else {
+        const code = generateReferenceCode('ENQ');
+        await addDoc(collection(db, 'enquiries'), {
+          enquiryCode: code,
+          fullName: data.studentName,
+          ...(data.parentName ? { parentName: data.parentName } : {}),
+          ...(data.email ? { email: data.email } : {}),
+          phone: data.contactPhone,
+          educationLevel: data.educationLevel,
+          ...(data.currentClass ? { currentClass: data.currentClass } : {}),
+          subject: data.subjectsInterested,
+          preferredLanguage: data.preferredLanguage,
+          learningMode: data.learningMode,
+          learningMethod: data.learningMethod,
+          consentToContact: true,
+          message: data.message || 'Interest registration submitted via website.',
+          status: 'new',
+          createdAt: serverTimestamp(),
+        });
+        recordSubmission(fingerprint);
+        setReferenceCode(code);
+      }
+
       setForm({
-        fullName: '',
+        studentName: '',
+        parentName: '',
+        contactPhone: '',
         email: '',
-        phone: '',
         educationLevel: 'school',
-        subject: '',
+        currentClass: '',
+        subjectsInterested: '',
+        preferredLanguage: 'both',
+        learningMode: 'undecided',
+        learningMethod: 'undecided',
         message: '',
+        consentToContact: false,
+        website: '',
       });
     } catch (err) {
-      console.error('Enquiry submit error:', err);
-      setError('Unable to submit your enquiry right now. Please try again shortly.');
+      console.error('Submission error:', err);
+      setError('Unable to submit right now. This intake option may have been updated by the Head — please refresh and try again.');
     } finally {
       setSubmitting(false);
     }
@@ -82,92 +290,223 @@ export function EnquiryPage() {
   return (
     <PublicLayout>
       <div className="max-w-4xl mx-auto px-5 sm:px-8 py-14">
-        <div className="mb-10">
-          <p className="text-xs font-medium text-[#8A6A1E] mb-2">
-            Academic Enquiry · {settings.admissionsOpen ? 'Admissions Open' : 'Not Currently Operating'}
-          </p>
-          <h1 className="font-display text-4xl font-semibold text-[#0B1F3A]">
-            Send an enquiry to the centre.
-          </h1>
+        <div className="mb-8">
+          <div className="flex flex-wrap items-center gap-3 mb-3">
+            <span className={`text-xs font-medium px-2.5 py-1 rounded-md border ${badgeMeta.toneClass}`}>
+              {badgeMeta.label}
+            </span>
+            <span className="text-xs text-slate-500">{pageMeta.kicker}</span>
+            {availableSeats !== null && (
+              <span className="text-xs font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">
+                {availableSeats} seat{availableSeats === 1 ? '' : 's'} remaining
+              </span>
+            )}
+          </div>
+          <h1 className="font-display text-4xl font-semibold text-[#0B1F3A]">{pageMeta.heading}</h1>
           <p className="mt-3 text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
             {settings.statusMessage}
           </p>
-          <p className="mt-3 text-xs font-medium text-[#8A6A1E] bg-[#F8F0DC]/60 border border-[#C8A24A]/40 rounded-lg px-3.5 py-2 w-fit">
-            Historically offered programs – Subject to reopening. Enquiries only — admissions are currently closed.
+
+          <div className="mt-4 flex flex-wrap gap-2 text-xs">
+            <Link
+              to="/enquiry"
+              className={`px-3 py-1.5 rounded-lg border transition-colors ${
+                mode === 'interest'
+                  ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              Interest Registration
+            </Link>
+            {isApplicationAllowed && (
+              <Link
+                to="/apply"
+                className={`px-3 py-1.5 rounded-lg border transition-colors ${
+                  mode === 'application'
+                    ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                Apply for Admission
+              </Link>
+            )}
+            {isWaitlistAllowed && (
+              <Link
+                to="/waiting-list"
+                className={`px-3 py-1.5 rounded-lg border transition-colors ${
+                  mode === 'waitlist'
+                    ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                Waiting List
+              </Link>
+            )}
+          </div>
+        </div>
+
+        <div className="mb-6 flex items-start gap-2.5 text-xs text-[#0B1F3A] bg-[#F8F0DC]/60 border border-[#C8A24A]/40 rounded-xl p-4">
+          <Info className="w-4 h-4 text-[#8A6A1E] shrink-0 mt-0.5" />
+          <p className="leading-relaxed">
+            {mode === 'application'
+              ? 'Submitting an admission application does not create an account, collect any payment, or guarantee a seat. Each application is reviewed by the Tuition Center Head subject to available capacity.'
+              : mode === 'waitlist'
+                ? 'Joining the waiting list does not create an account, collect any payment, or guarantee admission. The Head will contact you only if a seat becomes available.'
+                : 'Registering your interest does not create a login account, collect any payment, or confirm admission. It simply records your details so you can receive an official update if classes resume.'}
           </p>
         </div>
 
-        {submitted ? (
+        {isModeBlocked ? (
+          <div className="bg-white border border-slate-200 rounded-2xl p-8 sm:p-10 text-center space-y-4">
+            <h2 className="font-display text-2xl font-semibold text-[#0B1F3A]">
+              {mode === 'application'
+                ? 'Formal admissions are not open right now'
+                : mode === 'waitlist'
+                  ? 'Waiting list is currently closed'
+                  : 'Interest registration is currently paused'}
+            </h2>
+            <p className="text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
+              {mode === 'application' && admissionStatus === 'full' && isWaitlistAllowed
+                ? 'The current intake is full, so formal applications are closed. You may join the waiting list to be contacted if a seat opens.'
+                : 'Please check the current operational status on the homepage or use an available option below.'}
+            </p>
+            <div className="flex flex-wrap justify-center gap-3 pt-2">
+              {isWaitlistAllowed && mode !== 'waitlist' && (
+                <Link
+                  to="/waiting-list"
+                  className="px-5 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68]"
+                >
+                  Join Waiting List
+                </Link>
+              )}
+              {isInterestAllowed && mode !== 'interest' && (
+                <Link
+                  to="/enquiry"
+                  className="px-5 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68]"
+                >
+                  Register Your Interest
+                </Link>
+              )}
+              <Link
+                to="/"
+                className="px-5 py-2.5 text-sm font-medium text-[#0B1F3A] border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                Back to Homepage
+              </Link>
+            </div>
+          </div>
+        ) : referenceCode ? (
           <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center">
             <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto mb-4" strokeWidth={1.75} />
-            <h2 className="font-display text-2xl font-semibold text-[#0B1F3A]">
-              Enquiry received
-            </h2>
-            <p className="mt-2 text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-              Thank you for writing to Sri Gayatri Tuition Center. Your enquiry has been saved securely and will be reviewed by the Tuition Center Head.
+            <h2 className="font-display text-2xl font-semibold text-[#0B1F3A]">{pageMeta.confirmedTitle}</h2>
+            <p className="mt-3 text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+              Your submission has been recorded securely. Please save your reference ID below for future correspondence:
             </p>
-            <button
-              type="button"
-              onClick={() => setSubmitted(false)}
-              className="mt-6 px-5 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] cursor-pointer"
-            >
-              Submit Another Enquiry
-            </button>
+            <p className="mt-4 inline-block font-mono text-base font-semibold text-[#0B1F3A] bg-slate-100 border border-slate-300 rounded-lg px-4 py-2">
+              {referenceCode}
+            </p>
+            <p className="mt-3 text-xs text-slate-500">
+              No payment was collected and no login account was created.
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setReferenceCode(null)}
+                className="px-5 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] cursor-pointer"
+              >
+                Submit Another
+              </button>
+              <Link
+                to="/"
+                className="px-5 py-2.5 text-sm font-medium text-[#0B1F3A] border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                Return Home
+              </Link>
+            </div>
           </div>
         ) : (
           <form
             onSubmit={(e) => void handleSubmit(e)}
             className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5"
           >
+            {/* Hidden honeypot input for automated bot filtering */}
+            <div className="sr-only" aria-hidden="true">
+              <label htmlFor="intake-website">Website</label>
+              <input
+                id="intake-website"
+                name="website"
+                type="text"
+                tabIndex={-1}
+                autoComplete="off"
+                value={form.website}
+                onChange={(e) => setForm({ ...form, website: e.target.value })}
+              />
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="enq-name">
-                  Full Name
+                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-student">
+                  Student Name <span className="text-red-600">*</span>
                 </label>
                 <input
-                  id="enq-name"
+                  id="intake-student"
                   type="text"
                   required
-                  value={form.fullName}
-                  onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                  value={form.studentName}
+                  onChange={(e) => setForm({ ...form, studentName: e.target.value })}
                   className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
-                  placeholder="Enter your full name"
+                  placeholder="Enter student full name"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="enq-email">
-                  Email Address
+                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-parent">
+                  Parent / Guardian Name {(mode === 'application' || mode === 'waitlist') && <span className="text-red-600">*</span>}
                 </label>
                 <input
-                  id="enq-email"
-                  type="email"
+                  id="intake-parent"
+                  type="text"
+                  required={mode === 'application' || mode === 'waitlist'}
+                  value={form.parentName}
+                  onChange={(e) => setForm({ ...form, parentName: e.target.value })}
+                  className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
+                  placeholder="Enter parent or guardian name"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-phone">
+                  Contact Phone <span className="text-red-600">*</span>
+                </label>
+                <input
+                  id="intake-phone"
+                  type="tel"
                   required
+                  value={form.contactPhone}
+                  onChange={(e) => setForm({ ...form, contactPhone: e.target.value })}
+                  className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
+                  placeholder="+91 XXXXX XXXXX"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-email">
+                  Email Address <span className="text-slate-400 font-normal">(optional)</span>
+                </label>
+                <input
+                  id="intake-email"
+                  type="email"
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
                   className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
                   placeholder="you@example.com"
                 />
               </div>
+
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="enq-phone">
-                  Phone Number
-                </label>
-                <input
-                  id="enq-phone"
-                  type="tel"
-                  required
-                  value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
-                  placeholder="+91 XXXXX XXXXX"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="enq-level">
-                  Education Level
+                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-level">
+                  Education Level <span className="text-red-600">*</span>
                 </label>
                 <select
-                  id="enq-level"
+                  id="intake-level"
                   value={form.educationLevel}
                   onChange={(e) => setForm({ ...form, educationLevel: e.target.value as EducationLevel })}
                   className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 bg-white focus:border-[#1D4ED8] focus:outline-none"
@@ -179,37 +518,113 @@ export function EnquiryPage() {
                   ))}
                 </select>
               </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-class">
+                  Current Class / Course {mode === 'application' ? <span className="text-red-600">*</span> : <span className="text-slate-400 font-normal">(optional)</span>}
+                </label>
+                <input
+                  id="intake-class"
+                  type="text"
+                  required={mode === 'application'}
+                  value={form.currentClass}
+                  onChange={(e) => setForm({ ...form, currentClass: e.target.value })}
+                  className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
+                  placeholder="e.g., UKG, Class 5, Class 10, B.Tech Year 2"
+                />
+              </div>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="enq-subject">
-                Course or Subject of Interest
+              <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-subjects">
+                Subjects Interested <span className="text-red-600">*</span>
               </label>
               <input
-                id="enq-subject"
+                id="intake-subjects"
                 type="text"
                 required
-                value={form.subject}
-                onChange={(e) => setForm({ ...form, subject: e.target.value })}
+                value={form.subjectsInterested}
+                onChange={(e) => setForm({ ...form, subjectsInterested: e.target.value })}
                 className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
-                placeholder="e.g., LKG Early Learning, Class 4 Telugu & Math, Intermediate MPC"
+                placeholder="e.g., All subjects, Mathematics & Science, Telugu & English"
               />
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-lang">
+                  Preferred Language
+                </label>
+                <select
+                  id="intake-lang"
+                  value={form.preferredLanguage}
+                  onChange={(e) => setForm({ ...form, preferredLanguage: e.target.value as PreferredLanguage })}
+                  className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 bg-white focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  <option value="english">English</option>
+                  <option value="telugu">Telugu</option>
+                  <option value="both">Both (English &amp; Telugu)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-mode">
+                  Learning Mode
+                </label>
+                <select
+                  id="intake-mode"
+                  value={form.learningMode}
+                  onChange={(e) => setForm({ ...form, learningMode: e.target.value as LearningMode })}
+                  className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 bg-white focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  <option value="individual">Individual (1:1)</option>
+                  <option value="group">Small Group</option>
+                  <option value="undecided">Not decided</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-method">
+                  Preferred Format
+                </label>
+                <select
+                  id="intake-method"
+                  value={form.learningMethod}
+                  onChange={(e) => setForm({ ...form, learningMethod: e.target.value as LearningMethod })}
+                  className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 bg-white focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  <option value="offline">Offline (In-person)</option>
+                  <option value="online">Online</option>
+                  <option value="undecided">Not decided</option>
+                </select>
+              </div>
+            </div>
+
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="enq-msg">
-                Message
+              <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-msg">
+                Message or Questions <span className="text-slate-400 font-normal">(optional)</span>
               </label>
               <textarea
-                id="enq-msg"
+                id="intake-msg"
                 rows={4}
-                required
                 value={form.message}
                 onChange={(e) => setForm({ ...form, message: e.target.value })}
                 className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
-                placeholder="Share preferred mode (individual or group), academic goals, or any questions."
+                placeholder="Share any academic goals, preferred timing, or questions."
               />
             </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                required
+                checked={form.consentToContact}
+                onChange={(e) => setForm({ ...form, consentToContact: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0B1F3A] focus:ring-[#1D4ED8]"
+              />
+              <span>
+                I consent to Sri Gayatri Tuition Center storing these details solely to respond to this{' '}
+                {mode === 'application' ? 'admission application' : mode === 'waitlist' ? 'waiting list request' : 'enquiry / interest registration'}{' '}
+                if operations are active or resume.
+              </span>
+            </label>
 
             {error && (
               <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2.5">
@@ -222,7 +637,7 @@ export function EnquiryPage() {
               disabled={submitting}
               className="px-6 py-3 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] disabled:opacity-50 transition-colors cursor-pointer"
             >
-              {submitting ? 'Submitting Enquiry...' : 'Submit Enquiry'}
+              {submitting ? 'Submitting...' : pageMeta.submitLabel}
             </button>
           </form>
         )}

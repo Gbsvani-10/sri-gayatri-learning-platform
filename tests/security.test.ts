@@ -25,6 +25,18 @@ import {
   isResetNonEnumeratingCode,
   isValidEmailFormat,
 } from '../src/lib/authHelpers.ts';
+import {
+  buildCsvDocument,
+  checkCapacityAllowsEnrollment,
+  computeAvailableSeats,
+  computeSubmissionFingerprint,
+  generateOfflineStudentId,
+  generateReferenceCode,
+  getAdmissionBadgeMeta,
+  normalizeLevelMap,
+  resolveAdmissionStatus,
+  sanitizeCsvCell,
+} from '../src/lib/admissions.ts';
 
 test('safeTimingEqualHex rejects mismatched lengths, empty values, and tampered hex', () => {
   const valid = crypto.createHash('sha256').update('sample').digest('hex');
@@ -174,7 +186,12 @@ test('extractFirestoreField parses typed Firestore REST fields safely', () => {
 
 test('business info accurately reflects historical Visweswarayapuram status with no fictional fees or contacts', () => {
   assert.equal(DEFAULT_CENTRE_SETTINGS.admissionsOpen, false);
+  assert.equal(DEFAULT_CENTRE_SETTINGS.admissionStatus, 'closed');
   assert.equal(DEFAULT_CENTRE_SETTINGS.classesRunning, false);
+  assert.equal(DEFAULT_CENTRE_SETTINGS.offlinePaymentsEnabled, false);
+  assert.equal(DEFAULT_CENTRE_SETTINGS.onlinePaymentsEnabled, false);
+  assert.equal(DEFAULT_CENTRE_SETTINGS.waitingListEnabled, false);
+  assert.equal(DEFAULT_CENTRE_SETTINGS.intakeCapacityTotal, 0);
   assert.match(DEFAULT_CENTRE_SETTINGS.statusMessage, /Visweswarayapuram, Andhra Pradesh/);
   assert.match(DEFAULT_CENTRE_SETTINGS.statusMessage, /not currently running/i);
   assert.doesNotMatch(DEFAULT_CENTRE_SETTINGS.address, /Hyderabad/i);
@@ -187,13 +204,14 @@ test('business info accurately reflects historical Visweswarayapuram status with
   }
 });
 
-test('server.ts mounts raw webhook parser before express.json() and strips client role trust', () => {
+test('server.ts mounts raw webhook parser before express.json(), gates online payments, and strips client role trust', () => {
   const serverSource = fs.readFileSync('server.ts', 'utf8');
   const rawIdx = serverSource.indexOf("express.raw({ type: 'application/json'");
   const jsonIdx = serverSource.indexOf('app.use(express.json(');
   assert.ok(rawIdx > -1, 'Expected express.raw() middleware for webhook route');
   assert.ok(jsonIdx > -1, 'Expected express.json() middleware');
   assert.ok(rawIdx < jsonIdx, 'express.raw() webhook route must be mounted BEFORE express.json()');
+  assert.match(serverSource, /onlinePaymentsEnabled/);
 
   const aiPanel = fs.readFileSync('src/components/AiAssistantPanel.tsx', 'utf8');
   assert.doesNotMatch(aiPanel, /body:\s*JSON\.stringify\([^)]*portalRole/);
@@ -255,5 +273,86 @@ test('authHelpers enforces email format, strong password policy, and friendly no
   assert.equal(isResetNonEnumeratingCode({ code: 'auth/invalid-credential' }), true);
   assert.equal(isResetNonEnumeratingCode({ code: 'auth/network-request-failed' }), false);
 });
+
+test('admissions helpers handle 3-state status, legacy fallback, badge CTAs, and capacity checks', () => {
+  assert.equal(resolveAdmissionStatus({ admissionsOpen: false }), 'closed');
+  assert.equal(resolveAdmissionStatus({ admissionsOpen: true }), 'open');
+  assert.equal(resolveAdmissionStatus({ admissionStatus: 'full', admissionsOpen: true }), 'full');
+  assert.equal(resolveAdmissionStatus({ admissionStatus: 'closed', admissionsOpen: true }), 'closed');
+
+  assert.equal(getAdmissionBadgeMeta('closed').ctaHref, '/enquiry');
+  assert.equal(getAdmissionBadgeMeta('open').ctaHref, '/apply');
+  assert.equal(getAdmissionBadgeMeta('full').ctaHref, '/waiting-list');
+
+  // Unconfigured capacity returns null so numbers are never fabricated
+  assert.equal(computeAvailableSeats(0, 0), null);
+  assert.equal(computeAvailableSeats(undefined, 5), null);
+  assert.equal(computeAvailableSeats(20, 7), 13);
+  assert.equal(computeAvailableSeats(10, 15), 0);
+
+  assert.equal(checkCapacityAllowsEnrollment({ totalCapacity: 0, totalEnrolled: 5 }).allowed, true);
+  assert.equal(checkCapacityAllowsEnrollment({ totalCapacity: 10, totalEnrolled: 10 }).allowed, false);
+  assert.equal(checkCapacityAllowsEnrollment({ totalCapacity: 20, totalEnrolled: 5, levelCapacity: 4, levelEnrolled: 4 }).allowed, false);
+  assert.equal(checkCapacityAllowsEnrollment({ totalCapacity: 20, totalEnrolled: 5, batchCapacity: 8, batchEnrolled: 8 }).allowed, false);
+  assert.equal(checkCapacityAllowsEnrollment({ totalCapacity: 20, totalEnrolled: 5, levelCapacity: 10, levelEnrolled: 4, batchCapacity: 8, batchEnrolled: 3 }).allowed, true);
+});
+
+test('admissions helpers sanitize CSV formulas, normalize level maps, and generate unique IDs/fingerprints', () => {
+  assert.equal(sanitizeCsvCell('=CMD("calc")'), '"\'=CMD(""calc"")"');
+  assert.equal(sanitizeCsvCell('+1+1'), '"\'+1+1"');
+  assert.equal(sanitizeCsvCell('-100'), '"\'-100"');
+  assert.equal(sanitizeCsvCell('@SUM(A1)'), '"\'@SUM(A1)"');
+  assert.equal(sanitizeCsvCell('Normal Name'), '"Normal Name"');
+
+  const csv = buildCsvDocument(['Name', 'Note'], [['=evil', 'ok "quoted"']]);
+  assert.equal(csv, '"Name","Note"\r\n"\'=evil","ok ""quoted"""');
+
+  assert.deepEqual(normalizeLevelMap({ kindergarten: -2, school: 5 }), {
+    kindergarten: 0,
+    primary: 0,
+    school: 5,
+    intermediate: 0,
+    undergraduate: 0,
+    postgraduate: 0,
+  });
+
+  const enqRef = generateReferenceCode('ENQ');
+  const appRef = generateReferenceCode('APP');
+  const wlRef = generateReferenceCode('WL');
+  assert.match(enqRef, /^SGT-ENQ-\d{4}-[A-Z0-9]+$/);
+  assert.match(appRef, /^SGT-APP-\d{4}-[A-Z0-9]+$/);
+  assert.match(wlRef, /^SGT-WL-\d{4}-[A-Z0-9]+$/);
+
+  const stuId = generateOfflineStudentId();
+  assert.match(stuId, /^STU-[A-Z0-9]+-[A-Z0-9]+$/);
+
+  const fp1 = computeSubmissionFingerprint('interest', '  Alice  Kumar ', '+91 90000 11111', 'school');
+  const fp2 = computeSubmissionFingerprint('interest', 'alice kumar', '919000011111', 'school');
+  const fp3 = computeSubmissionFingerprint('application', 'alice kumar', '919000011111', 'school');
+  assert.equal(fp1, fp2);
+  assert.notEqual(fp1, fp3);
+});
+
+test('firestore.rules enforces admission gates, new collections, and public teacher privacy', () => {
+  const rules = fs.readFileSync('firestore.rules', 'utf8');
+  assert.match(rules, /match \/admissionApplications\/\{applicationId\}/);
+  assert.match(rules, /match \/waitingList\/\{entryId\}/);
+  assert.match(rules, /match \/studentRecords\/\{studentId\}/);
+  assert.match(rules, /match \/teacherProfilesPublic\/\{teacherId\}/);
+  assert.match(rules, /function isAdmissionOpen\(\)/);
+  assert.match(rules, /function isWaitingListEnabled\(\)/);
+  assert.match(rules, /function isInterestEnabled\(\)/);
+  assert.match(rules, /allow create: if[\s\S]*?isInterestEnabled\(\)/);
+  assert.match(rules, /allow create: if[\s\S]*?isAdmissionOpen\(\)/);
+  assert.match(rules, /allow create: if[\s\S]*?isWaitingListEnabled\(\)/);
+
+  // Extract isValidPublicTeacherProfile block and verify email/phone are not permitted fields
+  const fnStart = rules.indexOf('function isValidPublicTeacherProfile');
+  assert.ok(fnStart > -1, 'Expected isValidPublicTeacherProfile validator');
+  const fnBlock = rules.slice(fnStart, fnStart + 800);
+  assert.doesNotMatch(fnBlock, /'email'/);
+  assert.doesNotMatch(fnBlock, /'phone'/);
+});
+
 
 

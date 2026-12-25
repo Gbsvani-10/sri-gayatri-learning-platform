@@ -98,11 +98,63 @@ service cloud.firestore {
         d.createdAt is timestamp;
     }
 
+    function hasPublicSettings() {
+      return exists(/databases/$(database)/documents/settings/public);
+    }
+
+    function publicSettings() {
+      return get(/databases/$(database)/documents/settings/public).data;
+    }
+
+    function isInterestEnabled() {
+      return !hasPublicSettings() || !('interestRegistrationEnabled' in publicSettings()) || publicSettings().interestRegistrationEnabled == true;
+    }
+
+    function isAdmissionOpen() {
+      return hasPublicSettings() && (
+        (('admissionStatus' in publicSettings()) && publicSettings().admissionStatus == 'open') ||
+        (!('admissionStatus' in publicSettings()) && publicSettings().admissionsOpen == true)
+      );
+    }
+
+    function isWaitingListEnabled() {
+      return hasPublicSettings() && ('waitingListEnabled' in publicSettings()) && publicSettings().waitingListEnabled == true;
+    }
+
+    function isValidLevelMap(m) {
+      return m is map &&
+        m.keys().hasAll(['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate']) &&
+        m.keys().hasOnly(['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate']) &&
+        m.kindergarten is number && m.kindergarten >= 0 && m.kindergarten <= 100000 &&
+        m.primary is number && m.primary >= 0 && m.primary <= 100000 &&
+        m.school is number && m.school >= 0 && m.school <= 100000 &&
+        m.intermediate is number && m.intermediate >= 0 && m.intermediate <= 100000 &&
+        m.undergraduate is number && m.undergraduate >= 0 && m.undergraduate <= 100000 &&
+        m.postgraduate is number && m.postgraduate >= 0 && m.postgraduate <= 100000;
+    }
+
     function isValidSettings(d) {
       return d.keys().hasAll(['admissionsOpen', 'classesRunning', 'statusLabel', 'statusMessage', 'academicYear', 'phone', 'email', 'address', 'hours', 'updatedAt']) &&
-        d.keys().hasOnly(['admissionsOpen', 'classesRunning', 'statusLabel', 'statusMessage', 'academicYear', 'phone', 'email', 'address', 'hours', 'updatedAt']) &&
+        d.keys().hasOnly([
+          'admissionsOpen', 'classesRunning', 'admissionStatus',
+          'interestRegistrationEnabled', 'waitingListEnabled',
+          'offlinePaymentsEnabled', 'onlinePaymentsEnabled',
+          'intakeCapacityTotal', 'enrolledCount',
+          'levelCapacities', 'levelEnrolledCounts',
+          'statusLabel', 'statusMessage', 'academicYear',
+          'phone', 'email', 'address', 'hours', 'updatedAt'
+        ]) &&
         d.admissionsOpen is bool &&
         d.classesRunning is bool &&
+        (!('admissionStatus' in d) || d.admissionStatus in ['closed', 'open', 'full']) &&
+        (!('interestRegistrationEnabled' in d) || d.interestRegistrationEnabled is bool) &&
+        (!('waitingListEnabled' in d) || d.waitingListEnabled is bool) &&
+        (!('offlinePaymentsEnabled' in d) || d.offlinePaymentsEnabled is bool) &&
+        (!('onlinePaymentsEnabled' in d) || d.onlinePaymentsEnabled is bool) &&
+        (!('intakeCapacityTotal' in d) || (d.intakeCapacityTotal is number && d.intakeCapacityTotal >= 0 && d.intakeCapacityTotal <= 100000)) &&
+        (!('enrolledCount' in d) || (d.enrolledCount is number && d.enrolledCount >= 0 && d.enrolledCount <= 100000)) &&
+        (!('levelCapacities' in d) || isValidLevelMap(d.levelCapacities)) &&
+        (!('levelEnrolledCounts' in d) || isValidLevelMap(d.levelEnrolledCounts)) &&
         isNonEmptyStr(d.statusLabel, 120) &&
         isNonEmptyStr(d.statusMessage, 500) &&
         isNonEmptyStr(d.academicYear, 30) &&
@@ -114,16 +166,154 @@ service cloud.firestore {
     }
 
     function isValidEnquiry(d) {
-      return d.keys().hasAll(['fullName', 'email', 'phone', 'educationLevel', 'subject', 'message', 'status', 'createdAt']) &&
-        d.keys().hasOnly(['fullName', 'email', 'phone', 'educationLevel', 'subject', 'message', 'status', 'createdAt']) &&
+      return d.keys().hasAll(['fullName', 'phone', 'educationLevel', 'subject', 'message', 'status', 'createdAt']) &&
+        d.keys().hasOnly([
+          'enquiryCode', 'fullName', 'parentName', 'email', 'phone',
+          'educationLevel', 'currentClass', 'subject',
+          'preferredLanguage', 'learningMode', 'learningMethod',
+          'consentToContact', 'message', 'status', 'createdAt'
+        ]) &&
+        isOptStr(d, 'enquiryCode', 40) &&
         isNonEmptyStr(d.fullName, 120) && d.fullName.size() >= 2 &&
-        isNonEmptyStr(d.email, 180) &&
+        isOptStr(d, 'parentName', 120) &&
+        isOptStr(d, 'email', 180) &&
         isNonEmptyStr(d.phone, 30) &&
         d.educationLevel in ['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate'] &&
+        isOptStr(d, 'currentClass', 80) &&
         isNonEmptyStr(d.subject, 140) &&
-        isNonEmptyStr(d.message, 1200) &&
+        (!('preferredLanguage' in d) || d.preferredLanguage in ['english', 'telugu', 'both']) &&
+        (!('learningMode' in d) || d.learningMode in ['individual', 'group', 'undecided']) &&
+        (!('learningMethod' in d) || d.learningMethod in ['offline', 'online', 'undecided']) &&
+        (!('consentToContact' in d) || d.consentToContact is bool) &&
+        (d.message is string && d.message.size() <= 1200) &&
         d.status in ['new', 'contacted', 'closed'] &&
         d.createdAt is timestamp;
+    }
+
+    function isValidAdmissionApplication(d) {
+      return d.keys().hasAll([
+          'applicationCode', 'studentName', 'parentName', 'contactPhone',
+          'educationLevel', 'currentClass', 'subjectsInterested',
+          'preferredLanguage', 'learningMode', 'learningMethod',
+          'consentToContact', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'applicationCode', 'studentName', 'parentName', 'contactPhone', 'email',
+          'educationLevel', 'currentClass', 'subjectsInterested',
+          'preferredLanguage', 'learningMode', 'learningMethod',
+          'consentToContact', 'message', 'status', 'reviewNotes',
+          'assignedBatchId', 'assignedTeacherId', 'linkedStudentRecordId',
+          'submittedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyStr(d.applicationCode, 40) &&
+        isNonEmptyStr(d.studentName, 120) && d.studentName.size() >= 2 &&
+        isNonEmptyStr(d.parentName, 120) && d.parentName.size() >= 2 &&
+        isNonEmptyStr(d.contactPhone, 30) &&
+        isOptStr(d, 'email', 180) &&
+        d.educationLevel in ['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate'] &&
+        isNonEmptyStr(d.currentClass, 80) &&
+        isNonEmptyStr(d.subjectsInterested, 200) &&
+        d.preferredLanguage in ['english', 'telugu', 'both'] &&
+        d.learningMode in ['individual', 'group', 'undecided'] &&
+        d.learningMethod in ['offline', 'online', 'undecided'] &&
+        d.consentToContact is bool &&
+        isOptStr(d, 'message', 1200) &&
+        d.status in ['pending', 'approved', 'rejected', 'more_info_requested', 'enrolled'] &&
+        isOptStr(d, 'reviewNotes', 600) &&
+        isOptStr(d, 'assignedBatchId', 128) &&
+        isOptStr(d, 'assignedTeacherId', 128) &&
+        isOptStr(d, 'linkedStudentRecordId', 128) &&
+        isOptStr(d, 'submittedByUid', 128) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidWaitingListEntry(d) {
+      return d.keys().hasAll([
+          'waitlistCode', 'studentName', 'parentName', 'contactPhone',
+          'educationLevel', 'preferredLanguage', 'learningMode', 'learningMethod',
+          'consentToContact', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'waitlistCode', 'studentName', 'parentName', 'contactPhone', 'email',
+          'educationLevel', 'currentClass', 'subjectsInterested',
+          'preferredLanguage', 'learningMode', 'learningMethod',
+          'consentToContact', 'message', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyStr(d.waitlistCode, 40) &&
+        isNonEmptyStr(d.studentName, 120) && d.studentName.size() >= 2 &&
+        isNonEmptyStr(d.parentName, 120) && d.parentName.size() >= 2 &&
+        isNonEmptyStr(d.contactPhone, 30) &&
+        isOptStr(d, 'email', 180) &&
+        d.educationLevel in ['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate'] &&
+        isOptStr(d, 'currentClass', 80) &&
+        isOptStr(d, 'subjectsInterested', 200) &&
+        d.preferredLanguage in ['english', 'telugu', 'both'] &&
+        d.learningMode in ['individual', 'group', 'undecided'] &&
+        d.learningMethod in ['offline', 'online', 'undecided'] &&
+        d.consentToContact is bool &&
+        isOptStr(d, 'message', 1200) &&
+        d.status in ['waiting', 'contacted', 'converted', 'removed'] &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidStudentRecord(d) {
+      return d.keys().hasAll([
+          'studentId', 'fullName', 'educationLevel', 'subjects',
+          'preferredLanguage', 'learningMode', 'learningMethod',
+          'hasAuthAccount', 'status', 'enrollmentSource', 'createdAt', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'studentId', 'fullName', 'educationLevel', 'currentClass', 'subjects',
+          'preferredLanguage', 'learningMode', 'learningMethod',
+          'guardianName', 'guardianPhone', 'email', 'phone',
+          'hasAuthAccount', 'authUid', 'status', 'enrollmentSource', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(d.studentId) &&
+        isNonEmptyStr(d.fullName, 120) &&
+        d.educationLevel in ['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate'] &&
+        isOptStr(d, 'currentClass', 80) &&
+        d.subjects is list && d.subjects.size() <= 20 &&
+        (d.subjects.size() == 0 || d.subjects[0] is string) &&
+        d.preferredLanguage in ['english', 'telugu', 'both'] &&
+        d.learningMode in ['individual', 'group', 'undecided'] &&
+        d.learningMethod in ['offline', 'online', 'undecided'] &&
+        isOptStr(d, 'guardianName', 120) &&
+        isOptStr(d, 'guardianPhone', 30) &&
+        isOptStr(d, 'email', 180) &&
+        isOptStr(d, 'phone', 30) &&
+        d.hasAuthAccount is bool &&
+        isOptStr(d, 'authUid', 128) &&
+        d.status in ['active', 'inactive', 'graduated', 'withdrawn'] &&
+        d.enrollmentSource in ['manual', 'application', 'portal'] &&
+        isOptStr(d, 'notes', 600) &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidPublicTeacherProfile(d) {
+      return d.keys().hasAll([
+          'teacherId', 'displayName', 'qualifications', 'experience',
+          'subjects', 'educationLevels', 'methodology', 'isPublic', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'teacherId', 'displayName', 'photoUrl', 'qualifications', 'experience',
+          'subjects', 'educationLevels', 'methodology', 'isPublic', 'updatedAt'
+        ]) &&
+        isValidId(d.teacherId) &&
+        isNonEmptyStr(d.displayName, 120) &&
+        (!('photoUrl' in d) || d.photoUrl == '' || (d.photoUrl is string && d.photoUrl.size() <= 500 && (d.photoUrl.matches('^https://.*') || d.photoUrl.matches('^http://.*')))) &&
+        isNonEmptyStr(d.qualifications, 240) &&
+        isNonEmptyStr(d.experience, 240) &&
+        d.subjects is list && d.subjects.size() <= 20 &&
+        (d.subjects.size() == 0 || d.subjects[0] is string) &&
+        d.educationLevels is list && d.educationLevels.size() <= 6 &&
+        (d.educationLevels.size() == 0 || d.educationLevels[0] in ['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate']) &&
+        isNonEmptyStr(d.methodology, 600) &&
+        d.isPublic is bool &&
+        d.updatedAt is timestamp;
     }
 
     function isValidProfile(d) {
@@ -160,8 +350,9 @@ service cloud.firestore {
 
     function isValidClass(d) {
       return d.keys().hasAll(['name', 'courseId', 'courseTitle', 'subject', 'level', 'teacherId', 'teacherName', 'mode', 'scheduleText', 'room', 'academicYear', 'maxStudents', 'isActive', 'createdAt']) &&
-        d.keys().hasOnly(['name', 'courseId', 'courseTitle', 'subject', 'level', 'teacherId', 'teacherName', 'mode', 'scheduleText', 'room', 'academicYear', 'maxStudents', 'isActive', 'createdAt']) &&
+        d.keys().hasOnly(['name', 'sectionName', 'courseId', 'courseTitle', 'subject', 'level', 'teacherId', 'teacherName', 'mode', 'scheduleText', 'room', 'academicYear', 'maxStudents', 'enrolledCount', 'isActive', 'isArchived', 'createdAt']) &&
         isNonEmptyStr(d.name, 140) &&
+        isOptStr(d, 'sectionName', 60) &&
         isValidId(d.courseId) &&
         isNonEmptyStr(d.courseTitle, 140) &&
         isNonEmptyStr(d.subject, 100) &&
@@ -169,11 +360,13 @@ service cloud.firestore {
         isNonEmptyStr(d.teacherId, 128) &&
         isNonEmptyStr(d.teacherName, 120) &&
         d.mode in ['individual', 'group'] &&
-        isNonEmptyStr(d.scheduleText, 160) &&
-        isNonEmptyStr(d.room, 80) &&
+        isOptStr(d, 'scheduleText', 160) &&
+        isOptStr(d, 'room', 80) &&
         isNonEmptyStr(d.academicYear, 30) &&
-        d.maxStudents is number && d.maxStudents >= 1 && d.maxStudents <= 200 &&
+        d.maxStudents is number && d.maxStudents >= 0 && d.maxStudents <= 200 &&
+        (!('enrolledCount' in d) || (d.enrolledCount is number && d.enrolledCount >= 0 && d.enrolledCount <= 200)) &&
         d.isActive is bool &&
+        (!('isArchived' in d) || d.isArchived is bool) &&
         d.createdAt is timestamp;
     }
 
@@ -305,7 +498,7 @@ service cloud.firestore {
         d.amount is number && d.amount > 0 && d.amount <= 1000000 &&
         d.method in ['razorpay', 'upi', 'cash', 'bank_transfer', 'cheque'] &&
         isNonEmptyStr(d.referenceId, 140) &&
-        d.status in ['pending_verification', 'verified', 'rejected', 'refunded'] &&
+        d.status in ['pending_verification', 'verified', 'failed', 'rejected', 'refunded'] &&
         isNonEmptyStr(d.receiptNumber, 60) &&
         isOptStr(d, 'notes', 400) &&
         d.createdAt is timestamp &&
@@ -405,11 +598,12 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Enquiries: public create only, admin read/manage
+    // Enquiries: public create only when interest registration is enabled; admin read/manage
     match /enquiries/{enquiryId} {
       allow get: if isValidId(enquiryId) && isAdmin();
       allow list: if isAdmin();
       allow create: if isValidId(enquiryId) &&
+        isInterestEnabled() &&
         isValidEnquiry(incoming()) &&
         incoming().status == 'new' &&
         incoming().createdAt == request.time;
@@ -418,6 +612,87 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status']);
       allow delete: if isValidId(enquiryId) && isAdmin();
+    }
+
+    // Admission Applications: public create ONLY when settings/public admissionStatus is 'open'
+    match /admissionApplications/{applicationId} {
+      allow get: if isValidId(applicationId) && (
+        isAdmin() || (isSignedIn() && existing().submittedByUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().submittedByUid == request.auth.uid);
+      allow create: if isValidId(applicationId) &&
+        isAdmissionOpen() &&
+        isValidAdmissionApplication(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().consentToContact == true &&
+        !('reviewNotes' in incoming()) &&
+        !('assignedBatchId' in incoming()) &&
+        !('assignedTeacherId' in incoming()) &&
+        !('linkedStudentRecordId' in incoming()) &&
+        (!('submittedByUid' in incoming()) || (isSignedIn() && incoming().submittedByUid == request.auth.uid)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(applicationId) && isAdmin() &&
+        isValidAdmissionApplication(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(applicationId) && isAdmin();
+    }
+
+    // Waiting List: public create ONLY when Head enables waitingListEnabled
+    match /waitingList/{entryId} {
+      allow get: if isValidId(entryId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(entryId) &&
+        isWaitingListEnabled() &&
+        isValidWaitingListEntry(incoming()) &&
+        incoming().status == 'waiting' &&
+        incoming().consentToContact == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(entryId) && isAdmin() &&
+        isValidWaitingListEntry(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(entryId) && isAdmin();
+    }
+
+    // Offline & Online Student Records (no Auth account required for young/offline learners)
+    match /studentRecords/{studentId} {
+      allow get: if isValidId(studentId) && (
+        isAdmin() ||
+        isLinkedParentOf(studentId) ||
+        (isSignedIn() && existing().authUid == request.auth.uid)
+      );
+      allow list: if isAdmin() ||
+        isLinkedParentOf(studentId) ||
+        (isSignedIn() && existing().authUid == request.auth.uid);
+      allow create: if isValidId(studentId) && isAdmin() &&
+        isValidStudentRecord(incoming()) &&
+        incoming().studentId == studentId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(studentId) && isAdmin() &&
+        isValidStudentRecord(incoming()) &&
+        incoming().studentId == existing().studentId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    // Public-facing approved teacher profiles (never store private email or phone here)
+    match /teacherProfilesPublic/{teacherId} {
+      allow get: if isValidId(teacherId) && (isAdmin() || existing().isPublic == true);
+      allow list: if isAdmin() || existing().isPublic == true;
+      allow create: if isValidId(teacherId) && isAdmin() &&
+        isValidPublicTeacherProfile(incoming()) &&
+        incoming().teacherId == teacherId &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(teacherId) && isAdmin() &&
+        isValidPublicTeacherProfile(incoming()) &&
+        incoming().teacherId == existing().teacherId &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(teacherId) && isAdmin();
     }
 
     // User Profiles (PII isolated to owner & admin)
@@ -471,7 +746,8 @@ service cloud.firestore {
       );
       allow list: if isAdmin() ||
         existing().studentId == request.auth.uid ||
-        existing().teacherId == request.auth.uid;
+        existing().teacherId == request.auth.uid ||
+        isLinkedParentOf(existing().studentId);
       allow create: if isValidId(enrollmentId) && isAdmin() && isValidEnrollment(incoming()) &&
         enrollmentId == (incoming().classId + '_' + incoming().studentId) &&
         incoming().createdAt == request.time;

@@ -429,12 +429,21 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
   let isLinkedParent = false;
 
   try {
-    const [feeDoc, roleInfo] = await Promise.all([
+    const [feeDoc, roleInfo, settingsDoc] = await Promise.all([
       fetchFirestoreDocAsUser(`feeAccounts/${encodeURIComponent(feeAccountId)}`, user.rawToken),
       resolveTrustedCallerRole(user),
+      fetchFirestoreDocAsUser('settings/public', user.rawToken),
     ]);
 
     isAdmin = roleInfo.isBootstrappedHead || roleInfo.isAdminDoc;
+    const onlinePaymentsEnabled = settingsDoc.exists && settingsDoc.fields
+      ? Boolean(extractFirestoreField(settingsDoc.fields as never, 'onlinePaymentsEnabled'))
+      : false;
+    if (!onlinePaymentsEnabled && !isAdmin) {
+      res.status(403).json({ error: 'Online payments are currently disabled by the Tuition Center Head.' });
+      return;
+    }
+
     if (!feeDoc.exists || !feeDoc.fields) {
       res.status(404).json({ error: 'Fee account not found or you are not authorized to access it.' });
       return;

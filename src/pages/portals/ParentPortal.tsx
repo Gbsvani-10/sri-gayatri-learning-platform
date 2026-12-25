@@ -15,48 +15,77 @@ import {
   Wallet,
   Bell,
   Receipt,
+  ClipboardList,
+  FileText,
+  ExternalLink,
+  Mail,
+  FileCheck2,
 } from 'lucide-react';
 const LazyBarChart = lazy(() => import('../../components/LazyBarChart'));
 import { PortalShell, type PortalNavItem } from '../../components/PortalShell';
 import { ReceiptModal } from '../../components/ReceiptModal';
 import { useAuth } from '../../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { formatINR, formatTimestampDate, generateReceiptNumber } from '../../lib/constants';
+import { generateReferenceCode } from '../../lib/admissions';
+import { EDUCATION_LEVEL_ORDER, LEVEL_LABELS, formatINR, formatTimestampDate, generateReceiptNumber } from '../../lib/constants';
 import type {
+  AdmissionApplicationRecord,
+  AssignmentRecord,
   AttendanceRecord,
+  EducationLevel,
+  EnrollmentRecord,
   FeeAccountRecord,
   FeePaymentRecord,
   MarkRecord,
   NotificationRecord,
   ParentStudentLink,
+  StudyMaterialRecord,
 } from '../../lib/types';
 
 export function ParentPortal() {
-  const { user } = useAuth();
+  const { user, settings, getIdToken } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [loading, setLoading] = useState(true);
   const [links, setLinks] = useState<ParentStudentLink[]>([]);
   const [selectedChildId, setSelectedChildId] = useState('');
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [marks, setMarks] = useState<MarkRecord[]>([]);
+  const [assignments, setAssignments] = useState<AssignmentRecord[]>([]);
+  const [materials, setMaterials] = useState<StudyMaterialRecord[]>([]);
+  const [applications, setApplications] = useState<AdmissionApplicationRecord[]>([]);
   const [feeAccounts, setFeeAccounts] = useState<FeeAccountRecord[]>([]);
   const [payments, setPayments] = useState<FeePaymentRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [receipt, setReceipt] = useState<FeePaymentRecord | null>(null);
   const [toast, setToast] = useState('');
+  const [rzNotice, setRzNotice] = useState('');
+
   const [payForm, setPayForm] = useState({ feeAccountId: '', amount: '', method: 'upi' as 'upi' | 'bank_transfer' | 'cash', referenceId: '' });
+  const [contactForm, setContactForm] = useState({
+    educationLevel: 'school' as EducationLevel,
+    subject: '',
+    phone: '',
+    message: '',
+  });
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 4000);
+  };
 
   const loadLinks = useCallback(async () => {
     if (!user) return;
     setLoading(true);
     try {
-      const [lnkSnap, ntfSnap] = await Promise.all([
+      const [lnkSnap, ntfSnap, appSnap] = await Promise.all([
         getDocs(query(collection(db, 'parentStudentLinks'), where('parentId', '==', user.uid), limit(12))),
         getDocs(query(collection(db, 'notifications'), where('recipientId', '==', user.uid), limit(30))),
+        getDocs(query(collection(db, 'admissionApplications'), where('submittedByUid', '==', user.uid), limit(20))),
       ]);
       const data = lnkSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ParentStudentLink, 'id'>) }));
       setLinks(data);
       setNotifications(ntfSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationRecord, 'id'>) })));
+      setApplications(appSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdmissionApplicationRecord, 'id'>) })));
       if (data.length > 0 && !selectedChildId) {
         setSelectedChildId(data[0].studentId);
       }
@@ -70,14 +99,29 @@ export function ParentPortal() {
   const loadChildRecords = useCallback(async (studentId: string) => {
     if (!studentId) return;
     try {
-      const [att, mrk, fee, pay] = await Promise.all([
+      const [enr, att, mrk, asg, mat, fee, pay] = await Promise.all([
+        getDocs(query(collection(db, 'enrollments'), where('studentId', '==', studentId), limit(20))),
         getDocs(query(collection(db, 'attendance'), where('studentId', '==', studentId), limit(60))),
         getDocs(query(collection(db, 'marks'), where('studentId', '==', studentId), limit(40))),
+        getDocs(query(collection(db, 'assignments'), limit(40))),
+        getDocs(query(collection(db, 'studyMaterials'), limit(40))),
         getDocs(query(collection(db, 'feeAccounts'), where('studentId', '==', studentId), limit(20))),
         getDocs(query(collection(db, 'payments'), where('studentId', '==', studentId), limit(30))),
       ]);
+      const enrList = enr.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EnrollmentRecord, 'id'>) }));
+      const enrolledClassIds = new Set(enrList.map((e) => e.classId));
       setAttendance(att.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) })));
       setMarks(mrk.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MarkRecord, 'id'>) })));
+      setAssignments(
+        asg.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<AssignmentRecord, 'id'>) }))
+          .filter((a) => enrolledClassIds.size === 0 || enrolledClassIds.has(a.classId)),
+      );
+      setMaterials(
+        mat.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<StudyMaterialRecord, 'id'>) }))
+          .filter((m) => enrolledClassIds.size === 0 || enrolledClassIds.has(m.classId)),
+      );
       setFeeAccounts(fee.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FeeAccountRecord, 'id'>) })));
       setPayments(pay.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FeePaymentRecord, 'id'>) })));
     } catch (err) {
@@ -99,18 +143,24 @@ export function ParentPortal() {
   const presentCount = attendance.filter((a) => a.status === 'present' || a.status === 'late').length;
   const attPct = attendance.length > 0 ? Math.round((presentCount / attendance.length) * 100) : 0;
   const totalDue = feeAccounts.reduce((s, f) => s + f.dueAmount, 0);
+  const offlinePayEnabled = Boolean(settings.offlinePaymentsEnabled);
+  const onlinePayEnabled = Boolean(settings.onlinePaymentsEnabled);
 
   const navItems: PortalNavItem[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'attendance', label: 'Attendance', icon: CalendarCheck },
+    { id: 'assignments', label: 'Assignments', icon: ClipboardList },
     { id: 'marks', label: 'Academic Progress', icon: BarChart3 },
+    { id: 'materials', label: 'Study Materials', icon: FileText },
     { id: 'fees', label: 'Fees & Receipts', icon: Wallet },
+    { id: 'applications', label: 'Applications', icon: FileCheck2, count: applications.length },
+    { id: 'contact', label: 'Contact Centre', icon: Mail },
     { id: 'notifications', label: 'Notifications', icon: Bell, count: notifications.filter((n) => !n.isRead).length },
   ];
 
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !activeChild || !payForm.feeAccountId) return;
+    if (!user || !activeChild || !payForm.feeAccountId || !offlinePayEnabled) return;
     await addDoc(collection(db, 'payments'), {
       feeAccountId: payForm.feeAccountId,
       studentId: activeChild.studentId,
@@ -126,10 +176,59 @@ export function ParentPortal() {
       updatedAt: serverTimestamp(),
     });
     setPayForm({ feeAccountId: '', amount: '', method: 'upi', referenceId: '' });
-    setToast('Payment submitted for Head verification.');
-    setTimeout(() => setToast(''), 4000);
+    showToast('Payment submitted for Head verification.');
     await loadChildRecords(activeChild.studentId);
   };
+
+  const handleTryRazorpay = async () => {
+    setRzNotice('');
+    if (!payForm.feeAccountId) {
+      setRzNotice('Select a fee ledger first.');
+      return;
+    }
+    try {
+      const token = await getIdToken();
+      const resp = await fetch('/api/payments/razorpay/create-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token || ''}`,
+        },
+        body: JSON.stringify({ feeAccountId: payForm.feeAccountId }),
+      });
+      const data = (await resp.json()) as { error?: string; orderId?: string; amountInr?: number };
+      if (!resp.ok) {
+        setRzNotice(data.error || 'Online payments are not available right now.');
+        return;
+      }
+      setRzNotice(`Order ${data.orderId} prepared for ${formatINR(data.amountInr ?? 0)}. Complete checkout via Razorpay.`);
+    } catch {
+      setRzNotice('Unable to reach the payment service right now.');
+    }
+  };
+
+  const handleContactSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !contactForm.subject.trim() || !contactForm.phone.trim()) return;
+    const refCode = generateReferenceCode('ENQ');
+    await addDoc(collection(db, 'enquiries'), {
+      enquiryCode: refCode,
+      fullName: activeChild?.studentName || user.displayName || 'Parent Enquiry',
+      parentName: user.displayName || 'Parent',
+      ...(user.email ? { email: user.email } : {}),
+      phone: contactForm.phone.trim(),
+      educationLevel: contactForm.educationLevel,
+      subject: contactForm.subject.trim(),
+      consentToContact: true,
+      message: contactForm.message.trim() || 'Message submitted from Parent Portal.',
+      status: 'new',
+      createdAt: serverTimestamp(),
+    });
+    setContactForm({ educationLevel: 'school', subject: '', phone: '', message: '' });
+    showToast(`Message sent to centre (${refCode}).`);
+  };
+
+  const requiresLinkedChild = !['applications', 'contact', 'notifications'].includes(activeTab);
 
   return (
     <PortalShell
@@ -163,26 +262,29 @@ export function ParentPortal() {
 
       {loading ? (
         <p className="text-sm text-slate-500">Loading linked child records...</p>
-      ) : links.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-lg mx-auto">
-          <h2 className="font-display text-xl font-semibold text-[#0B1F3A]">
-            No children linked yet
-          </h2>
-          <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-            For student privacy, parents can only view children explicitly linked by the Tuition Center Head. Please contact the office to authorize the link.
+      ) : requiresLinkedChild && links.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-lg mx-auto space-y-3">
+          <h2 className="font-display text-xl font-semibold text-[#0B1F3A]">No children linked yet</h2>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Younger and offline students do not need an account or email. Once the Tuition Center Head creates your child’s record and links it to your Parent account, attendance, marks, assignments, study materials, and fee receipts will appear here.
           </p>
         </div>
       ) : (
         <>
           {activeTab === 'overview' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
               <div className="bg-white border border-slate-200 rounded-xl p-5">
                 <p className="text-xs text-slate-500">Selected Student</p>
                 <p className="mt-2 font-display text-xl font-semibold text-[#0B1F3A]">{activeChild?.studentName}</p>
+                <p className="text-[11px] font-mono text-slate-400 mt-0.5">{activeChild?.studentId}</p>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-5">
                 <p className="text-xs text-slate-500">Attendance Rate</p>
                 <p className="mt-2 font-mono text-2xl font-semibold text-[#0B1F3A] tabular-nums">{attPct}%</p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <p className="text-xs text-slate-500">Assignments Shared</p>
+                <p className="mt-2 font-mono text-2xl font-semibold text-[#0B1F3A] tabular-nums">{assignments.length}</p>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-5">
                 <p className="text-xs text-slate-500">Fee Balance Due</p>
@@ -199,18 +301,43 @@ export function ParentPortal() {
                     <th className="py-3 px-5">Date</th>
                     <th className="py-3 px-5">Class</th>
                     <th className="py-3 px-5">Status</th>
+                    <th className="py-3 px-5">Notes</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {attendance.map((a) => (
-                    <tr key={a.id}>
-                      <td className="py-3 px-5 font-mono text-xs">{a.date}</td>
-                      <td className="py-3 px-5">{a.className}</td>
-                      <td className="py-3 px-5 capitalize">{a.status}</td>
-                    </tr>
-                  ))}
+                  {attendance.length === 0 ? (
+                    <tr><td colSpan={4} className="py-6 px-5 text-slate-500">No attendance entries recorded yet.</td></tr>
+                  ) : (
+                    attendance.map((a) => (
+                      <tr key={a.id}>
+                        <td className="py-3 px-5 font-mono text-xs">{a.date}</td>
+                        <td className="py-3 px-5">{a.className}</td>
+                        <td className="py-3 px-5 capitalize">{a.status}</td>
+                        <td className="py-3 px-5 text-xs text-slate-500">{a.notes || '—'}</td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {activeTab === 'assignments' && (
+            <div className="space-y-4">
+              {assignments.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">No assignments posted yet.</div>
+              ) : (
+                assignments.map((a) => (
+                  <div key={a.id} className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <h3 className="font-display text-lg font-semibold text-[#0B1F3A]">{a.title}</h3>
+                      <span className="text-xs font-mono text-slate-500">Due {a.dueDate} · {a.maxMarks} marks</span>
+                    </div>
+                    <p className="text-xs text-slate-500">{a.className} · {a.subject}</p>
+                    <p className="text-sm text-slate-600">{a.description}</p>
+                  </div>
+                ))
+              )}
             </div>
           )}
 
@@ -244,38 +371,116 @@ export function ParentPortal() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {marks.map((m) => (
-                      <tr key={m.id}>
-                        <td className="py-3 px-5">{m.examTitle}</td>
-                        <td className="py-3 px-5 text-slate-600">{m.subject}</td>
-                        <td className="py-3 px-5 text-right font-mono tabular-nums">{m.marksObtained} / {m.maxMarks}</td>
-                        <td className="py-3 px-5 font-semibold">{m.grade}</td>
-                      </tr>
-                    ))}
+                    {marks.length === 0 ? (
+                      <tr><td colSpan={4} className="py-6 px-5 text-slate-500">No marks recorded yet.</td></tr>
+                    ) : (
+                      marks.map((m) => (
+                        <tr key={m.id}>
+                          <td className="py-3 px-5">{m.examTitle}</td>
+                          <td className="py-3 px-5 text-slate-600">{m.subject}</td>
+                          <td className="py-3 px-5 text-right font-mono tabular-nums">{m.marksObtained} / {m.maxMarks}</td>
+                          <td className="py-3 px-5 font-semibold">{m.grade}</td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
             </div>
           )}
 
+          {activeTab === 'materials' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {materials.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">No study materials shared yet.</div>
+              ) : (
+                materials.map((m) => (
+                  <div key={m.id} className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between">
+                    <div>
+                      <p className="text-xs text-slate-500 mb-1">{m.subject} · {m.fileType}</p>
+                      <h3 className="font-display text-lg font-semibold text-[#0B1F3A]">{m.title}</h3>
+                      <p className="text-sm text-slate-600 mt-2">{m.description}</p>
+                    </div>
+                    <a
+                      href={m.resourceUrl.startsWith('http') ? m.resourceUrl : '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-[#1D4ED8] hover:underline"
+                    >
+                      <span>Open resource</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
           {activeTab === 'fees' && (
             <div className="space-y-6">
-              {feeAccounts.length > 0 && (
-                <form onSubmit={(e) => void handleSubmitPayment(e)} className="bg-white border border-slate-200 rounded-xl p-6 grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
-                  <select required value={payForm.feeAccountId} onChange={(e) => setPayForm({ ...payForm, feeAccountId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                    <option value="">Select Ledger</option>
-                    {feeAccounts.map((f) => <option key={f.id} value={f.id}>{f.courseTitle}</option>)}
-                  </select>
-                  <input required type="number" min={1} placeholder="Amount" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                  <select value={payForm.method} onChange={(e) => setPayForm({ ...payForm, method: e.target.value as 'upi' | 'bank_transfer' | 'cash' })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                    <option value="upi">UPI</option>
-                    <option value="bank_transfer">Bank Transfer</option>
-                    <option value="cash">Cash</option>
-                  </select>
-                  <input required placeholder="UTR / Reference ID" value={payForm.referenceId} onChange={(e) => setPayForm({ ...payForm, referenceId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                  <button type="submit" className="px-4 py-2 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">Submit</button>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {feeAccounts.length === 0 ? (
+                  <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
+                    No fee ledger assigned yet.
+                  </div>
+                ) : (
+                  feeAccounts.map((fa) => (
+                    <div key={fa.id} className="bg-white border border-slate-200 rounded-xl p-6 space-y-2 text-sm">
+                      <h3 className="font-display text-lg font-semibold text-[#0B1F3A]">{fa.courseTitle}</h3>
+                      <p className="text-xs text-slate-500">
+                        {fa.academicYear} · Status: {fa.status}
+                        {fa.nextDueDate ? ` · Due by ${fa.nextDueDate}` : ''}
+                      </p>
+                      <div className="pt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
+                        <div><span className="text-slate-500 block">Total</span>{formatINR(fa.totalFee)}</div>
+                        <div><span className="text-slate-500 block">Paid</span>{formatINR(fa.paidAmount)}</div>
+                        <div><span className="text-slate-500 block">Due</span>{formatINR(fa.dueAmount)}</div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {feeAccounts.length > 0 && (offlinePayEnabled || onlinePayEnabled) ? (
+                <form onSubmit={(e) => void handleSubmitPayment(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                  <h3 className="font-display text-base font-semibold text-[#0B1F3A]">Submit Payment</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <select required value={payForm.feeAccountId} onChange={(e) => setPayForm({ ...payForm, feeAccountId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                      <option value="">Select Ledger</option>
+                      {feeAccounts.map((f) => <option key={f.id} value={f.id}>{f.courseTitle}</option>)}
+                    </select>
+                    {offlinePayEnabled && (
+                      <>
+                        <input required type="number" min={1} placeholder="Amount" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                        <select value={payForm.method} onChange={(e) => setPayForm({ ...payForm, method: e.target.value as 'upi' | 'bank_transfer' | 'cash' })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                          <option value="upi">UPI</option>
+                          <option value="bank_transfer">Bank Transfer</option>
+                          <option value="cash">Cash</option>
+                        </select>
+                        <input required placeholder="UTR / Reference ID" value={payForm.referenceId} onChange={(e) => setPayForm({ ...payForm, referenceId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                      </>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    {offlinePayEnabled && (
+                      <button type="submit" className="px-4 py-2 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
+                        Submit Offline Reference
+                      </button>
+                    )}
+                    {onlinePayEnabled && (
+                      <button type="button" onClick={() => void handleTryRazorpay()} className="px-4 py-2 text-sm font-medium border border-[#1D4ED8] text-[#1D4ED8] rounded-lg hover:bg-blue-50 cursor-pointer">
+                        Pay Online (Razorpay)
+                      </button>
+                    )}
+                  </div>
+                  {rzNotice && <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">{rzNotice}</p>}
                 </form>
-              )}
+              ) : feeAccounts.length > 0 ? (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 text-xs text-slate-600">
+                  Online and offline payment submissions are currently disabled by the Tuition Center Head. Historical receipts remain visible below.
+                </div>
+              ) : null}
+
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <table className="w-full text-left text-sm">
                   <thead>
@@ -288,23 +493,67 @@ export function ParentPortal() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {payments.map((p) => (
-                      <tr key={p.id}>
-                        <td className="py-3 px-5 font-mono text-xs">{p.receiptNumber}</td>
-                        <td className="py-3 px-5 font-mono text-xs">{formatTimestampDate(p.createdAt)}</td>
-                        <td className="py-3 px-5 text-right font-mono tabular-nums">{formatINR(p.amount)}</td>
-                        <td className="py-3 px-5 text-xs capitalize">{p.status.replace('_', ' ')}</td>
-                        <td className="py-3 px-5 text-right">
-                          <button type="button" onClick={() => setReceipt(p)} className="inline-flex items-center gap-1 text-xs text-[#1D4ED8] hover:underline cursor-pointer">
-                            <Receipt className="w-3.5 h-3.5" /> View
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {payments.length === 0 ? (
+                      <tr><td colSpan={5} className="py-6 px-5 text-slate-500">No payments recorded yet.</td></tr>
+                    ) : (
+                      payments.map((p) => (
+                        <tr key={p.id}>
+                          <td className="py-3 px-5 font-mono text-xs">{p.receiptNumber}</td>
+                          <td className="py-3 px-5 font-mono text-xs">{formatTimestampDate(p.createdAt)}</td>
+                          <td className="py-3 px-5 text-right font-mono tabular-nums">{formatINR(p.amount)}</td>
+                          <td className="py-3 px-5 text-xs capitalize">{p.status.replace('_', ' ')}</td>
+                          <td className="py-3 px-5 text-right">
+                            <button type="button" onClick={() => setReceipt(p)} className="inline-flex items-center gap-1 text-xs text-[#1D4ED8] hover:underline cursor-pointer">
+                              <Receipt className="w-3.5 h-3.5" /> View
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
             </div>
+          )}
+
+          {activeTab === 'applications' && (
+            <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
+              {applications.length === 0 ? (
+                <p className="p-8 text-sm text-slate-500">No admission applications submitted from this account yet.</p>
+              ) : (
+                applications.map((a) => (
+                  <div key={a.id} className="p-5 flex flex-wrap items-start justify-between gap-3 text-sm">
+                    <div>
+                      <p className="font-medium text-[#0B1F3A]">
+                        {a.studentName} <span className="font-mono text-xs text-[#8A6A1E] ml-1.5">{a.applicationCode}</span>
+                      </p>
+                      <p className="text-xs text-slate-500">{LEVEL_LABELS[a.educationLevel]} ({a.currentClass}) · {a.subjectsInterested}</p>
+                      {a.reviewNotes && <p className="text-xs text-slate-700 mt-1">Note: {a.reviewNotes}</p>}
+                    </div>
+                    <span className="text-xs font-medium capitalize px-2.5 py-1 rounded-md bg-slate-100 text-[#0B1F3A]">
+                      {a.status.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {activeTab === 'contact' && (
+            <form onSubmit={(e) => void handleContactSubmit(e)} className="bg-white border border-slate-200 rounded-xl p-6 max-w-xl space-y-4">
+              <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Contact the Tuition Center</h2>
+              <select value={contactForm.educationLevel} onChange={(e) => setContactForm({ ...contactForm, educationLevel: e.target.value as EducationLevel })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                {EDUCATION_LEVEL_ORDER.map((lvl) => (
+                  <option key={lvl} value={lvl}>{LEVEL_LABELS[lvl]}</option>
+                ))}
+              </select>
+              <input required placeholder="Phone Number" value={contactForm.phone} onChange={(e) => setContactForm({ ...contactForm, phone: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+              <input required placeholder="Topic / Subject" value={contactForm.subject} onChange={(e) => setContactForm({ ...contactForm, subject: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+              <textarea required rows={4} placeholder="Write your message for the Head or teacher..." value={contactForm.message} onChange={(e) => setContactForm({ ...contactForm, message: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+              <button type="submit" className="px-5 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
+                Send Message
+              </button>
+            </form>
           )}
 
           {activeTab === 'notifications' && (

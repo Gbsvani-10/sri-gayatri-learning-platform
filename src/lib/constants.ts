@@ -84,23 +84,42 @@ export const MEDIA_ASSETS = {
   scienceFoundation: RESPONSIVE_MEDIA.scienceFoundation.jpg,
 } as const;
 
+export const EMPTY_LEVEL_COUNTS = {
+  kindergarten: 0,
+  primary: 0,
+  school: 0,
+  intermediate: 0,
+  undergraduate: 0,
+  postgraduate: 0,
+} as const;
+
 /**
  * Accurate business defaults:
- * Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh.
+ * Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh
+ * (approximately 1995–2012), founded by the owner's father and mother.
  * It is NOT currently operating, and reopening has not been decided.
- * Do not insert fictional phone numbers, email addresses, or confirmed fees.
+ * Do not insert fictional phone numbers, email addresses, fees, schedules, or teacher names.
  */
 export const DEFAULT_CENTRE_SETTINGS: CentreSettings = {
   admissionsOpen: false,
   classesRunning: false,
-  statusLabel: 'Not currently operating · Admissions closed',
+  admissionStatus: 'closed',
+  interestRegistrationEnabled: true,
+  waitingListEnabled: false,
+  offlinePaymentsEnabled: false,
+  onlinePaymentsEnabled: false,
+  intakeCapacityTotal: 0,
+  enrolledCount: 0,
+  levelCapacities: { ...EMPTY_LEVEL_COUNTS },
+  levelEnrolledCounts: { ...EMPTY_LEVEL_COUNTS },
+  statusLabel: 'Currently Closed · Admissions Not Active',
   statusMessage:
-    'Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh. Classes are not currently running, and reopening has not yet been decided. Submit an enquiry below to receive an official update if operations resume.',
+    'Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh (approximately 1995–2012). Classes and admissions are not currently running, and reopening has not yet been decided. You may register your interest to receive an official update if operations resume.',
   academicYear: 'Enquiry Only',
   phone: 'Shared upon enquiry',
   email: 'Available via online enquiry form',
   address: 'Historically operated in Visweswarayapuram, Andhra Pradesh (not currently active)',
-  hours: 'Not currently operating · Online enquiries open',
+  hours: 'Currently closed · Online interest registration open',
 };
 
 export const EDUCATION_LEVEL_ORDER: EducationLevel[] = [
