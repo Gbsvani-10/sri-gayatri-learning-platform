@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   doc,
-  getDoc,
   runTransaction,
   serverTimestamp,
-  setDoc,
   updateDoc,
 } from 'firebase/firestore';
 import { Download, Check, X, MessageSquare, UserPlus } from 'lucide-react';
@@ -122,8 +120,6 @@ export function HeadAdmissionsTab({
             : 'Currently Closed';
 
       const settingsRef = doc(db, 'settings', 'public');
-      const existingSnap = await getDoc(settingsRef);
-
       const controlPatch = {
         admissionStatus,
         admissionsOpen: admissionStatus === 'open',
@@ -139,19 +135,22 @@ export function HeadAdmissionsTab({
         updatedAt: serverTimestamp(),
       };
 
-      if (existingSnap.exists()) {
-        // Targeted update preserves concurrent transactional counters (enrolledCount, levelEnrolledCounts, etc.)
-        await updateDoc(settingsRef, controlPatch);
-      } else {
-        await setDoc(settingsRef, {
-          ...DEFAULT_CENTRE_SETTINGS,
-          ...controlPatch,
-          enrolledCount: 0,
-          waitingListCount: activeWaitlist.length,
-          levelEnrolledCounts: normalizeLevelMap(settings.levelEnrolledCounts),
-          courseEnrolledCounts: settings.courseEnrolledCounts || {},
-        });
-      }
+      await runTransaction(db, async (tx) => {
+        const existingSnap = await tx.get(settingsRef);
+        if (existingSnap.exists()) {
+          // Targeted update preserves concurrent transactional counters (enrolledCount, levelEnrolledCounts, etc.)
+          tx.update(settingsRef, controlPatch);
+        } else {
+          tx.set(settingsRef, {
+            ...DEFAULT_CENTRE_SETTINGS,
+            ...controlPatch,
+            enrolledCount: 0,
+            waitingListCount: activeWaitlist.length,
+            levelEnrolledCounts: normalizeLevelMap(settings.levelEnrolledCounts),
+            courseEnrolledCounts: settings.courseEnrolledCounts || {},
+          });
+        }
+      });
 
       await logAction(
         'admission_controls_updated',
@@ -229,8 +228,8 @@ export function HeadAdmissionsTab({
         const currCourseCounts: Record<string, number> = { ...(latestSettings.courseEnrolledCounts || {}) };
 
         const batchData = batchSnap && batchSnap.exists() ? (batchSnap.data() as ClassBatch) : null;
-        if (batchRef && (!batchData || batchData.isArchived)) {
-          throw new Error('Selected batch is unavailable or archived.');
+        if (batchRef && (!batchData || !batchData.isActive || batchData.isArchived)) {
+          throw new Error('Selected batch is inactive, unavailable, or archived.');
         }
 
         const capCheck = checkCapacityAllowsEnrollment({

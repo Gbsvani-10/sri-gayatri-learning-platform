@@ -9,7 +9,10 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "npm run test:security",
+    "test:security": "node --experimental-strip-types --test tests/security.test.ts",
+    "test:rules": "node --experimental-strip-types --test tests/rules.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

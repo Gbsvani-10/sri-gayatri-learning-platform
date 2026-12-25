@@ -243,25 +243,64 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
         setReferenceCode(code);
       } else {
         const code = generateReferenceCode('ENQ');
-        await addDoc(collection(db, 'enquiries'), {
-          enquiryCode: code,
-          fullName: data.studentName,
-          ...(data.parentName ? { parentName: data.parentName } : {}),
-          ...(data.email ? { email: data.email } : {}),
-          phone: data.contactPhone,
-          educationLevel: data.educationLevel,
-          ...(data.currentClass ? { currentClass: data.currentClass } : {}),
-          subject: data.subjectsInterested,
-          preferredLanguage: data.preferredLanguage,
-          learningMode: data.learningMode,
-          learningMethod: data.learningMethod,
-          consentToContact: true,
-          message: data.message || 'Interest registration submitted via website.',
-          status: 'new',
-          createdAt: serverTimestamp(),
+        const apiResp = await fetch('/api/enquiries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enquiryCode: code,
+            fullName: data.studentName,
+            parentName: data.parentName || '',
+            email: data.email || '',
+            phone: data.contactPhone,
+            educationLevel: data.educationLevel,
+            currentClass: data.currentClass || '',
+            subject: data.subjectsInterested,
+            preferredLanguage: data.preferredLanguage,
+            learningMode: data.learningMode,
+            learningMethod: data.learningMethod,
+            message: data.message || 'Interest registration submitted via website.',
+            consentToContact: true,
+            website: form.website,
+          }),
         });
-        recordSubmission(fingerprint);
-        setReferenceCode(code);
+
+        if (apiResp.ok) {
+          const apiData = (await apiResp.json()) as { enquiryCode?: string };
+          recordSubmission(fingerprint);
+          setReferenceCode(apiData.enquiryCode || code);
+        } else if (apiResp.status === 429 || apiResp.status === 400) {
+          const apiErr = (await apiResp.json().catch(() => ({}))) as { error?: string };
+          setError(apiErr.error || 'A similar submission was already received recently. Please wait before trying again.');
+          return;
+        } else if (apiResp.status === 503) {
+          const apiErr = (await apiResp.json().catch(() => ({}))) as { code?: string };
+          if (apiErr.code === 'DURABLE_STORE_UNAVAILABLE') {
+            await addDoc(collection(db, 'enquiries'), {
+              enquiryCode: code,
+              fullName: data.studentName,
+              ...(data.parentName ? { parentName: data.parentName } : {}),
+              ...(data.email ? { email: data.email } : {}),
+              phone: data.contactPhone,
+              educationLevel: data.educationLevel,
+              ...(data.currentClass ? { currentClass: data.currentClass } : {}),
+              subject: data.subjectsInterested,
+              preferredLanguage: data.preferredLanguage,
+              learningMode: data.learningMode,
+              learningMethod: data.learningMethod,
+              consentToContact: true,
+              consentRecordedAt: serverTimestamp(),
+              message: data.message || 'Interest registration submitted via website.',
+              status: 'new',
+              createdAt: serverTimestamp(),
+            });
+            recordSubmission(fingerprint);
+            setReferenceCode(code);
+          } else {
+            throw new Error('Enquiry service unavailable');
+          }
+        } else {
+          throw new Error('Enquiry submission failed');
+        }
       }
 
       setForm({

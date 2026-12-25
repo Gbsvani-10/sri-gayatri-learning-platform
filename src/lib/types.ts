@@ -88,6 +88,7 @@ export interface EnquiryRecord {
   learningMode?: LearningMode;
   learningMethod?: LearningMethod;
   consentToContact?: boolean;
+  consentRecordedAt?: Timestamp;
   message: string;
   status: 'new' | 'contacted' | 'follow_up' | 'converted' | 'closed';
   createdAt?: Timestamp;
@@ -159,6 +160,21 @@ export interface StudentRecord {
   enrollmentSource: 'manual' | 'application' | 'portal';
   notes?: string;
   createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface StudentAccountLinkRecord {
+  accountUid: string;
+  studentId: string;
+  linkedBy: string;
+  linkedAt?: Timestamp;
+}
+
+export interface ClassAccessRecord {
+  classId: string;
+  uid: string;
+  studentId: string;
+  accessType: 'student' | 'parent';
   updatedAt?: Timestamp;
 }
 
@@ -317,9 +333,14 @@ export interface FeeAccountRecord {
   academicYear: string;
   totalFee: number;
   paidAmount: number;
+  waivedAmount?: number;
   dueAmount: number;
+  isFreeCourse?: boolean;
+  waiverReason?: string;
+  waivedBy?: string;
+  waivedAt?: Timestamp;
   nextDueDate?: string;
-  status: 'pending' | 'partial' | 'paid' | 'overdue';
+  status: 'pending' | 'partial' | 'paid' | 'overdue' | 'waived' | 'free';
   updatedAt?: Timestamp;
 }
 
@@ -332,6 +353,7 @@ export interface FeePaymentRecord {
   amount: number;
   method: 'razorpay' | 'upi' | 'cash' | 'bank_transfer' | 'cheque';
   referenceId: string;
+  orderId?: string;
   status: 'pending_verification' | 'verified' | 'failed' | 'rejected' | 'refunded' | 'waived';
   receiptNumber: string;
   notes?: string;

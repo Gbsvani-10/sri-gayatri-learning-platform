@@ -8,6 +8,7 @@ import {
   addDoc,
   query,
   limit,
+  where,
   runTransaction,
   serverTimestamp,
   deleteDoc,
@@ -44,9 +45,11 @@ import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   buildCsvDocument,
   checkCapacityAllowsEnrollment,
+  computeFeeAccountBalances,
   getAdmissionBadgeMeta,
-  normalizeLevelMap,
+  reconcileCounters,
   resolveAdmissionStatus,
+  type ReconciliationResult,
 } from '../../lib/admissions';
 import {
   CATALOG_FALLBACK_COURSES,
@@ -70,6 +73,7 @@ import type {
   EnrollmentRecord,
   FeeAccountRecord,
   FeePaymentRecord,
+  ParentStudentLink,
   PublicTeacherProfile,
   StudentRecord,
   TeacherRateRecord,
@@ -127,7 +131,10 @@ export function HeadPortal() {
   const [enrollForm, setEnrollForm] = useState({ classId: '', studentId: '' });
   const [transferForm, setTransferForm] = useState({ studentId: '', fromClassId: '', toClassId: '' });
   const [linkForm, setLinkForm] = useState({ parentId: '', studentId: '', relationship: 'Parent' });
-  const [feeForm, setFeeForm] = useState({ studentId: '', courseTitle: '', totalFee: 0, nextDueDate: '' });
+  const [feeForm, setFeeForm] = useState({ studentId: '', courseTitle: '', totalFee: '', isFreeCourse: false, nextDueDate: '' });
+  const [waiverForm, setWaiverForm] = useState({ feeAccountId: '', amount: '', reason: '' });
+  const [reconciliation, setReconciliation] = useState<ReconciliationResult | null>(null);
+  const [confirmRepair, setConfirmRepair] = useState(false);
   const [rateForm, setRateForm] = useState({ teacherId: '', rateType: 'per_class' as 'per_class' | 'per_hour', rateAmount: 0 });
   const [adminForm, setAdminForm] = useState({ uid: '', email: '', displayName: '', title: 'Academic Coordinator' });
   const [enquirySearch, setEnquirySearch] = useState('');
@@ -447,7 +454,15 @@ export function HeadPortal() {
     const enrRef = doc(db, 'enrollments', id);
     const settingsRef = doc(db, 'settings', 'public');
     try {
+      const parentLinksSnap = await getDocs(
+        query(collection(db, 'parentStudentLinks'), where('studentId', '==', stu.id)),
+      );
+      const parentIds = parentLinksSnap.docs.map((d) => (d.data() as ParentStudentLink).parentId);
+      const linkedStuRec = studentRecords.find((r) => r.studentId === stu.id);
+      const studentAuthUid = linkedStuRec?.accountUid || (profiles.some((p) => p.uid === stu.id) ? stu.id : '');
+
       await runTransaction(db, async (tx) => {
+        // Strict all-reads-before-writes
         const [classSnap, existingEnr, settingsSnap] = await Promise.all([
           tx.get(classRef),
           tx.get(enrRef),
@@ -455,46 +470,59 @@ export function HeadPortal() {
         ]);
         if (!classSnap.exists()) throw new Error('Class batch not found.');
         const cData = classSnap.data() as ClassBatch;
-        if (cData.isArchived) throw new Error('Cannot enroll into an archived batch.');
-        if (existingEnr.exists()) throw new Error('Student is already enrolled in this batch.');
-        const sData = settingsSnap.exists() ? (settingsSnap.data() as CentreSettings) : undefined;
-        const levelCounts = normalizeLevelMap(sData?.levelEnrolledCounts);
-        const levelCaps = normalizeLevelMap(sData?.levelCapacities);
-        const courseCounts: Record<string, number> = { ...(sData?.courseEnrolledCounts ?? {}) };
+        if (!cData.isActive || cData.isArchived) throw new Error('Cannot enroll into an inactive or archived batch.');
+        if (existingEnr.exists() && (existingEnr.data() as EnrollmentRecord).status === 'active') {
+          throw new Error('Student is already actively enrolled in this batch.');
+        }
+
         const capCheck = checkCapacityAllowsEnrollment({
-          totalCapacity: Math.max(0, Number(sData?.intakeCapacityTotal ?? 0)),
-          totalEnrolled: Math.max(0, Number(sData?.enrolledCount ?? 0)),
-          levelCapacity: levelCaps[cData.level],
-          levelEnrolled: levelCounts[cData.level],
           batchCapacity: Math.max(0, Number(cData.maxStudents ?? 0)),
           batchEnrolled: Math.max(0, Number(cData.enrolledCount ?? 0)),
         });
-        if (!capCheck.allowed) throw new Error(capCheck.reason || 'Capacity limit reached.');
-        tx.set(enrRef, {
-          classId: cls.id,
-          className: cData.name,
-          courseId: cData.courseId,
-          studentId: stu.id,
-          studentName: stu.name,
-          teacherId: cData.teacherId,
-          status: 'active',
-          createdAt: serverTimestamp(),
-        });
+        if (!capCheck.allowed) throw new Error(capCheck.reason || 'Batch capacity limit reached.');
+
+        if (existingEnr.exists()) {
+          tx.update(enrRef, { status: 'active', teacherId: cData.teacherId, courseId: cData.courseId });
+        } else {
+          tx.set(enrRef, {
+            classId: cls.id,
+            className: cData.name,
+            courseId: cData.courseId,
+            studentId: stu.id,
+            studentName: stu.name,
+            teacherId: cData.teacherId,
+            status: 'active',
+            createdAt: serverTimestamp(),
+          });
+        }
         tx.update(classRef, { enrolledCount: Math.max(0, Number(cData.enrolledCount ?? 0)) + 1 });
-        if (settingsSnap.exists() && sData) {
-          const nextTotal = Math.max(0, Number(sData.enrolledCount ?? 0)) + 1;
-          levelCounts[cData.level] = Math.max(0, levelCounts[cData.level]) + 1;
-          if (cData.courseId) {
-            courseCounts[cData.courseId] = Math.max(0, Number(courseCounts[cData.courseId] ?? 0)) + 1;
-          }
-          const totalCap = Math.max(0, Number(sData.intakeCapacityTotal ?? 0));
+
+        if (studentAuthUid) {
+          tx.set(doc(db, 'classAccess', `${cls.id}_${studentAuthUid}`), {
+            classId: cls.id,
+            uid: studentAuthUid,
+            studentId: stu.id,
+            accessType: 'student',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const pid of parentIds) {
+          tx.set(doc(db, 'classAccess', `${cls.id}_${pid}`), {
+            classId: cls.id,
+            uid: pid,
+            studentId: stu.id,
+            accessType: 'parent',
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        // Batch enrollment updates ONLY per-course enrollment counters, NOT unique active student counters!
+        if (settingsSnap.exists() && cData.courseId) {
+          const sData = settingsSnap.data() as CentreSettings;
+          const courseCounts: Record<string, number> = { ...(sData.courseEnrolledCounts ?? {}) };
+          courseCounts[cData.courseId] = Math.max(0, Number(courseCounts[cData.courseId] ?? 0)) + 1;
           tx.update(settingsRef, {
-            enrolledCount: nextTotal,
-            levelEnrolledCounts: levelCounts,
             courseEnrolledCounts: courseCounts,
-            ...(totalCap > 0 && nextTotal >= totalCap
-              ? { admissionStatus: 'full', admissionsOpen: false, statusLabel: 'Intake Full' }
-              : {}),
             updatedAt: serverTimestamp(),
           });
         }
@@ -513,6 +541,13 @@ export function HeadPortal() {
     const enrRef = doc(db, 'enrollments', enr.id);
     const settingsRef = doc(db, 'settings', 'public');
     try {
+      const parentLinksSnap = await getDocs(
+        query(collection(db, 'parentStudentLinks'), where('studentId', '==', enr.studentId)),
+      );
+      const parentIds = parentLinksSnap.docs.map((d) => (d.data() as ParentStudentLink).parentId);
+      const linkedStuRec = studentRecords.find((r) => r.studentId === enr.studentId);
+      const studentAuthUid = linkedStuRec?.accountUid || (profiles.some((p) => p.uid === enr.studentId) ? enr.studentId : '');
+
       await runTransaction(db, async (tx) => {
         const [classSnap, enrSnap, settingsSnap] = await Promise.all([
           tx.get(classRef),
@@ -520,22 +555,32 @@ export function HeadPortal() {
           tx.get(settingsRef),
         ]);
         if (!enrSnap.exists()) throw new Error('Enrollment record not found.');
-        tx.delete(enrRef);
+        const current = enrSnap.data() as EnrollmentRecord;
+        if (current.status !== 'active') {
+          throw new Error('Enrollment is already withdrawn or completed.');
+        }
+
+        // Preserve enrollment history instead of deleting the record
+        tx.update(enrRef, { status: 'withdrawn' });
+
         if (classSnap.exists()) {
           const cData = classSnap.data() as ClassBatch;
           tx.update(classRef, { enrolledCount: Math.max(0, Number(cData.enrolledCount ?? 1) - 1) });
         }
-        if (settingsSnap.exists()) {
+
+        if (studentAuthUid) {
+          tx.delete(doc(db, 'classAccess', `${cls.id}_${studentAuthUid}`));
+        }
+        for (const pid of parentIds) {
+          tx.delete(doc(db, 'classAccess', `${cls.id}_${pid}`));
+        }
+
+        // Decrement ONLY course enrollment counter; do NOT auto-deactivate student or decrement unique active students
+        if (settingsSnap.exists() && cls.courseId) {
           const sData = settingsSnap.data() as CentreSettings;
-          const levelCounts = normalizeLevelMap(sData.levelEnrolledCounts);
-          levelCounts[cls.level] = Math.max(0, levelCounts[cls.level] - 1);
           const courseCounts: Record<string, number> = { ...(sData.courseEnrolledCounts ?? {}) };
-          if (cls.courseId) {
-            courseCounts[cls.courseId] = Math.max(0, Number(courseCounts[cls.courseId] ?? 1) - 1);
-          }
+          courseCounts[cls.courseId] = Math.max(0, Number(courseCounts[cls.courseId] ?? 1) - 1);
           tx.update(settingsRef, {
-            enrolledCount: Math.max(0, Number(sData.enrolledCount ?? 1) - 1),
-            levelEnrolledCounts: levelCounts,
             courseEnrolledCounts: courseCounts,
             updatedAt: serverTimestamp(),
           });
@@ -543,7 +588,7 @@ export function HeadPortal() {
       });
       setConfirmWithdrawId(null);
       await logAction('student_withdrawn', 'enrollments', enr.id, `${enr.studentName} withdrawn from ${cls.name}`);
-      showToast(`Withdrew ${enr.studentName} from ${cls.name}.`);
+      showToast(`Withdrew ${enr.studentName} from ${cls.name} (history preserved).`);
       await loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Withdrawal failed.');
@@ -561,6 +606,13 @@ export function HeadPortal() {
     const newEnrRef = doc(db, 'enrollments', `${toClassId}_${studentId}`);
     const settingsRef = doc(db, 'settings', 'public');
     try {
+      const parentLinksSnap = await getDocs(
+        query(collection(db, 'parentStudentLinks'), where('studentId', '==', studentId)),
+      );
+      const parentIds = parentLinksSnap.docs.map((d) => (d.data() as ParentStudentLink).parentId);
+      const linkedStuRec = studentRecords.find((r) => r.studentId === studentId);
+      const studentAuthUid = linkedStuRec?.accountUid || (profiles.some((p) => p.uid === studentId) ? studentId : '');
+
       await runTransaction(db, async (tx) => {
         const [fromSnap, toSnap, oldEnrSnap, newEnrSnap, settingsSnap] = await Promise.all([
           tx.get(fromRef),
@@ -570,43 +622,75 @@ export function HeadPortal() {
           tx.get(settingsRef),
         ]);
         if (!fromSnap.exists() || !toSnap.exists()) throw new Error('Source or target batch not found.');
-        if (!oldEnrSnap.exists()) throw new Error('Student is not currently enrolled in the source batch.');
-        if (newEnrSnap.exists()) throw new Error('Student is already enrolled in the target batch.');
+        if (!oldEnrSnap.exists() || (oldEnrSnap.data() as EnrollmentRecord).status !== 'active') {
+          throw new Error('Student is not actively enrolled in the source batch.');
+        }
+        if (newEnrSnap.exists() && (newEnrSnap.data() as EnrollmentRecord).status === 'active') {
+          throw new Error('Student is already actively enrolled in the target batch.');
+        }
         const fromData = fromSnap.data() as ClassBatch;
         const toData = toSnap.data() as ClassBatch;
-        if (toData.isArchived) throw new Error('Target batch is archived.');
+        if (!toData.isActive || toData.isArchived) throw new Error('Target batch is inactive or archived.');
         const capCheck = checkCapacityAllowsEnrollment({
           batchCapacity: Math.max(0, Number(toData.maxStudents ?? 0)),
           batchEnrolled: Math.max(0, Number(toData.enrolledCount ?? 0)),
         });
         if (!capCheck.allowed) throw new Error(capCheck.reason || 'Target batch is full.');
-        tx.delete(oldEnrRef);
-        tx.set(newEnrRef, {
-          classId: toClassId,
-          className: toData.name,
-          courseId: toData.courseId,
-          studentId,
-          studentName: stu?.name || (oldEnrSnap.data() as EnrollmentRecord).studentName,
-          teacherId: toData.teacherId,
-          status: 'active',
-          createdAt: serverTimestamp(),
-        });
+
+        // Preserve old enrollment history as withdrawn
+        tx.update(oldEnrRef, { status: 'withdrawn' });
+
+        if (newEnrSnap.exists()) {
+          tx.update(newEnrRef, {
+            className: toData.name,
+            courseId: toData.courseId,
+            teacherId: toData.teacherId,
+            status: 'active',
+          });
+        } else {
+          tx.set(newEnrRef, {
+            classId: toClassId,
+            className: toData.name,
+            courseId: toData.courseId,
+            studentId,
+            studentName: stu?.name || (oldEnrSnap.data() as EnrollmentRecord).studentName,
+            teacherId: toData.teacherId,
+            status: 'active',
+            createdAt: serverTimestamp(),
+          });
+        }
+
         tx.update(fromRef, { enrolledCount: Math.max(0, Number(fromData.enrolledCount ?? 1) - 1) });
         tx.update(toRef, { enrolledCount: Math.max(0, Number(toData.enrolledCount ?? 0)) + 1 });
-        if (settingsSnap.exists() && (fromData.level !== toData.level || fromData.courseId !== toData.courseId)) {
+
+        if (studentAuthUid) {
+          tx.delete(doc(db, 'classAccess', `${fromClassId}_${studentAuthUid}`));
+          tx.set(doc(db, 'classAccess', `${toClassId}_${studentAuthUid}`), {
+            classId: toClassId,
+            uid: studentAuthUid,
+            studentId,
+            accessType: 'student',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const pid of parentIds) {
+          tx.delete(doc(db, 'classAccess', `${fromClassId}_${pid}`));
+          tx.set(doc(db, 'classAccess', `${toClassId}_${pid}`), {
+            classId: toClassId,
+            uid: pid,
+            studentId,
+            accessType: 'parent',
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        // Update ONLY courseEnrolledCounts (unique student count & level count remain unchanged on batch transfer)
+        if (settingsSnap.exists() && fromData.courseId !== toData.courseId) {
           const sData = settingsSnap.data() as CentreSettings;
-          const levelCounts = normalizeLevelMap(sData.levelEnrolledCounts);
           const courseCounts: Record<string, number> = { ...(sData.courseEnrolledCounts ?? {}) };
-          if (fromData.level !== toData.level) {
-            levelCounts[fromData.level] = Math.max(0, levelCounts[fromData.level] - 1);
-            levelCounts[toData.level] = Math.max(0, levelCounts[toData.level]) + 1;
-          }
-          if (fromData.courseId !== toData.courseId) {
-            if (fromData.courseId) courseCounts[fromData.courseId] = Math.max(0, Number(courseCounts[fromData.courseId] ?? 1) - 1);
-            if (toData.courseId) courseCounts[toData.courseId] = Math.max(0, Number(courseCounts[toData.courseId] ?? 0)) + 1;
-          }
+          if (fromData.courseId) courseCounts[fromData.courseId] = Math.max(0, Number(courseCounts[fromData.courseId] ?? 1) - 1);
+          if (toData.courseId) courseCounts[toData.courseId] = Math.max(0, Number(courseCounts[toData.courseId] ?? 0)) + 1;
           tx.update(settingsRef, {
-            levelEnrolledCounts: levelCounts,
             courseEnrolledCounts: courseCounts,
             updatedAt: serverTimestamp(),
           });
@@ -627,40 +711,125 @@ export function HeadPortal() {
     const stu = allSelectableStudents.find((s) => s.id === linkForm.studentId);
     if (!parent || !stu) return;
     const id = `${parent.uid}_${stu.id}`;
-    await setDoc(doc(db, 'parentStudentLinks', id), {
-      parentId: parent.uid,
-      parentName: parent.displayName,
-      studentId: stu.id,
-      studentName: stu.name,
-      relationship: linkForm.relationship.trim() || 'Parent',
-      createdAt: serverTimestamp(),
-    });
-    await logAction('parent_linked', 'parentStudentLinks', id, `${parent.displayName} linked to ${stu.name}`);
-    setLinkForm({ parentId: '', studentId: '', relationship: 'Parent' });
-    showToast(`Linked ${parent.displayName} with ${stu.name}.`);
+    try {
+      const enrSnap = await getDocs(
+        query(collection(db, 'enrollments'), where('studentId', '==', stu.id)),
+      );
+      const activeClassIds = enrSnap.docs
+        .map((d) => d.data() as EnrollmentRecord)
+        .filter((e) => e.status === 'active')
+        .map((e) => e.classId);
+
+      await runTransaction(db, async (tx) => {
+        tx.set(doc(db, 'parentStudentLinks', id), {
+          parentId: parent.uid,
+          parentName: parent.displayName,
+          studentId: stu.id,
+          studentName: stu.name,
+          relationship: linkForm.relationship.trim() || 'Parent',
+          createdAt: serverTimestamp(),
+        });
+        for (const classId of activeClassIds) {
+          tx.set(doc(db, 'classAccess', `${classId}_${parent.uid}`), {
+            classId,
+            uid: parent.uid,
+            studentId: stu.id,
+            accessType: 'parent',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+      await logAction('parent_linked', 'parentStudentLinks', id, `${parent.displayName} linked to ${stu.name} (${activeClassIds.length} class access grant(s))`);
+      setLinkForm({ parentId: '', studentId: '', relationship: 'Parent' });
+      showToast(`Linked ${parent.displayName} with ${stu.name}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not link parent account.');
+    }
   };
 
   const handleCreateFeeAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     const stu = allSelectableStudents.find((s) => s.id === feeForm.studentId);
     if (!stu) return;
-    const total = Math.max(0, Number(feeForm.totalFee));
+    const rawFee = feeForm.totalFee.trim();
+    const total = rawFee === '' ? 0 : Number(rawFee);
+    if (!feeForm.isFreeCourse && (!Number.isFinite(total) || total <= 0)) {
+      showToast('Enter a fee amount greater than 0, or explicitly mark this course as Free.');
+      return;
+    }
+    const finalTotal = feeForm.isFreeCourse ? 0 : Math.round(total * 100) / 100;
+    const balances = computeFeeAccountBalances({
+      totalFee: finalTotal,
+      paidAmount: 0,
+      waivedAmount: 0,
+      isFreeCourse: feeForm.isFreeCourse,
+    });
     const ref = await addDoc(collection(db, 'feeAccounts'), {
       studentId: stu.id,
       studentName: stu.name,
       courseTitle: feeForm.courseTitle.trim(),
       academicYear: settings.academicYear,
-      totalFee: total,
-      paidAmount: 0,
-      dueAmount: total,
+      totalFee: balances.totalFee,
+      paidAmount: balances.paidAmount,
+      waivedAmount: 0,
+      dueAmount: balances.dueAmount,
+      isFreeCourse: Boolean(feeForm.isFreeCourse),
       ...(feeForm.nextDueDate ? { nextDueDate: feeForm.nextDueDate } : {}),
-      status: total === 0 ? 'paid' : 'pending',
+      status: balances.status,
       updatedAt: serverTimestamp(),
     });
-    await logAction('fee_account_created', 'feeAccounts', ref.id, `${stu.name} · ${formatINR(total)}`);
-    setFeeForm({ studentId: '', courseTitle: '', totalFee: 0, nextDueDate: '' });
-    showToast('Student fee account created.');
+    await logAction('fee_account_created', 'feeAccounts', ref.id, `${stu.name} · ${feeForm.isFreeCourse ? 'FREE' : formatINR(finalTotal)}`);
+    setFeeForm({ studentId: '', courseTitle: '', totalFee: '', isFreeCourse: false, nextDueDate: '' });
+    showToast(feeForm.isFreeCourse ? 'Free course fee ledger created.' : 'Student fee account created.');
     await loadAll();
+  };
+
+  const handleApplyFeeWaiver = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !waiverForm.feeAccountId) return;
+    const waiverDelta = Number(waiverForm.amount);
+    const reason = waiverForm.reason.trim();
+    if (!Number.isFinite(waiverDelta) || waiverDelta <= 0) {
+      showToast('Enter a valid positive waiver amount.');
+      return;
+    }
+    if (reason.length < 3) {
+      showToast('A waiver reason is required for audit records.');
+      return;
+    }
+    const feeRef = doc(db, 'feeAccounts', waiverForm.feeAccountId);
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(feeRef);
+        if (!snap.exists()) throw new Error('Fee ledger not found.');
+        const account = snap.data() as FeeAccountRecord;
+        const maxWaivable = Math.max(0, Number(account.dueAmount ?? 0));
+        if (waiverDelta > maxWaivable) {
+          throw new Error(`Waiver cannot exceed remaining due balance (${formatINR(maxWaivable)}).`);
+        }
+        const nextBalances = computeFeeAccountBalances({
+          totalFee: account.totalFee,
+          paidAmount: account.paidAmount,
+          waivedAmount: Number(account.waivedAmount ?? 0) + waiverDelta,
+          isFreeCourse: account.isFreeCourse,
+        });
+        tx.update(feeRef, {
+          waivedAmount: nextBalances.waivedAmount,
+          dueAmount: nextBalances.dueAmount,
+          status: nextBalances.status,
+          waiverReason: reason.slice(0, 400),
+          waivedBy: user.uid,
+          waivedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+      await logAction('fee_waived', 'feeAccounts', waiverForm.feeAccountId, `${formatINR(waiverDelta)} waived · ${reason}`);
+      setWaiverForm({ feeAccountId: '', amount: '', reason: '' });
+      showToast('Fee waiver applied and recorded.');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not apply fee waiver.');
+    }
   };
 
   const handleVerifyPayment = async (
@@ -685,34 +854,38 @@ export function HeadPortal() {
         }
 
         const feeSnap = feeRef ? await tx.get(feeRef) : null;
+        if (feeSnap?.exists()) {
+          const account = feeSnap.data() as FeeAccountRecord;
+          if (currentPay.studentId !== account.studentId) {
+            throw new Error('Payment student does not match fee ledger owner.');
+          }
+        }
 
+        // Payment waiver keeps original submitted amount intact & does NOT alter feeAccount.dueAmount.
+        // Use the dedicated "Apply Fee Waiver" panel to waive institutional fee obligations.
         tx.update(payRef, {
           status: action,
-          ...(action === 'waived' ? { amount: 0 } : {}),
           updatedAt: serverTimestamp(),
         });
 
-        if (feeRef && feeSnap?.exists()) {
+        if (feeRef && feeSnap?.exists() && (action === 'verified' || action === 'refunded')) {
           const account = feeSnap.data() as FeeAccountRecord;
-          if (action === 'verified') {
-            const newPaid = Math.max(0, Number(account.paidAmount ?? 0)) + Math.max(0, Number(currentPay.amount ?? 0));
-            const newDue = Math.max(0, Number(account.totalFee ?? 0) - newPaid);
-            tx.update(feeRef, {
-              paidAmount: newPaid,
-              dueAmount: newDue,
-              status: newDue === 0 ? 'paid' : 'partial',
-              updatedAt: serverTimestamp(),
-            });
-          } else if (action === 'refunded') {
-            const newPaid = Math.max(0, Number(account.paidAmount ?? 0) - Math.max(0, Number(currentPay.amount ?? 0)));
-            const newDue = Math.max(0, Number(account.totalFee ?? 0) - newPaid);
-            tx.update(feeRef, {
-              paidAmount: newPaid,
-              dueAmount: newDue,
-              status: newPaid === 0 ? 'pending' : newDue === 0 ? 'paid' : 'partial',
-              updatedAt: serverTimestamp(),
-            });
-          }
+          const nextPaid =
+            action === 'verified'
+              ? Math.max(0, Number(account.paidAmount ?? 0)) + Math.max(0, Number(currentPay.amount ?? 0))
+              : Math.max(0, Number(account.paidAmount ?? 0) - Math.max(0, Number(currentPay.amount ?? 0)));
+          const nextBalances = computeFeeAccountBalances({
+            totalFee: account.totalFee,
+            paidAmount: nextPaid,
+            waivedAmount: account.waivedAmount,
+            isFreeCourse: account.isFreeCourse,
+          });
+          tx.update(feeRef, {
+            paidAmount: nextBalances.paidAmount,
+            dueAmount: nextBalances.dueAmount,
+            status: nextBalances.status,
+            updatedAt: serverTimestamp(),
+          });
         }
       });
 
@@ -727,11 +900,64 @@ export function HeadPortal() {
         });
       }
 
-      await logAction(`payment_${action}`, 'payments', payment.id, `${payment.receiptNumber} · ${formatINR(action === 'waived' ? 0 : payment.amount)}`);
-      showToast(`Payment marked ${action}.`);
+      await logAction(`payment_${action}`, 'payments', payment.id, `${payment.receiptNumber} · ${formatINR(payment.amount)}`);
+      showToast(action === 'waived' ? 'Payment submission marked waived (fee balance unchanged — use Fee Waiver panel to adjust due amount).' : `Payment marked ${action}.`);
       await loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not update payment status.');
+    }
+  };
+
+  const handlePreviewReconciliation = () => {
+    const result = reconcileCounters({
+      studentRecords,
+      classes,
+      enrollments,
+      waitingList,
+      storedSettings: settings,
+    });
+    setReconciliation(result);
+    setConfirmRepair(false);
+    showToast(
+      result.discrepancies.length === 0
+        ? 'All counters match source records.'
+        : `Found ${result.discrepancies.length} counter discrepancy(ies). Review before repairing.`,
+    );
+  };
+
+  const handleApplyCounterRepair = async () => {
+    if (!reconciliation) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        const settingsRef = doc(db, 'settings', 'public');
+        const classIds = classes.map((c) => c.id);
+        const classRefs = classIds.map((id) => doc(db, 'classes', id));
+        const [settingsSnap, ...classSnaps] = await Promise.all([
+          tx.get(settingsRef),
+          ...classRefs.map((r) => tx.get(r)),
+        ]);
+        if (settingsSnap.exists()) {
+          tx.update(settingsRef, {
+            enrolledCount: reconciliation.actualTotalActiveStudents,
+            levelEnrolledCounts: reconciliation.actualLevelActiveStudents,
+            courseEnrolledCounts: reconciliation.actualCourseActiveEnrollments,
+            waitingListCount: reconciliation.actualWaitingListCount,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (let i = 0; i < classSnaps.length; i += 1) {
+          if (!classSnaps[i].exists()) continue;
+          const actual = reconciliation.actualBatchCounts[classIds[i]] ?? 0;
+          tx.update(classRefs[i], { enrolledCount: actual });
+        }
+      });
+      await logAction('counters_reconciled', 'settings', 'public', `Repaired ${reconciliation.discrepancies.length} discrepancy(ies)`);
+      setReconciliation(null);
+      setConfirmRepair(false);
+      showToast('Counters reconciled cleanly from source records.');
+      await Promise.all([loadAll(), refreshSettings()]);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Counter repair failed.');
     }
   };
 
@@ -796,13 +1022,20 @@ export function HeadPortal() {
       updatedAt: serverTimestamp(),
     };
     try {
-      await updateDoc(settingsRef, patch);
-    } catch {
-      await setDoc(settingsRef, { ...DEFAULT_CENTRE_SETTINGS, ...settingsForm, ...patch });
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(settingsRef);
+        if (snap.exists()) {
+          tx.update(settingsRef, patch);
+        } else {
+          tx.set(settingsRef, { ...DEFAULT_CENTRE_SETTINGS, ...patch });
+        }
+      });
+      await refreshSettings();
+      await logAction('settings_updated', 'settings', 'public', `admissionStatus=${resolved}`);
+      showToast('Centre operational status saved.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save centre settings.');
     }
-    await refreshSettings();
-    await logAction('settings_updated', 'settings', 'public', `admissionStatus=${resolved}`);
-    showToast('Centre operational status saved.');
   };
 
   const financeChartData = [
@@ -908,6 +1141,7 @@ export function HeadPortal() {
           {activeTab === 'studentRecords' && (
             <HeadStudentRecordsTab
               studentRecords={studentRecords}
+              actorUid={user?.uid}
               onRefresh={loadAll}
               onToast={showToast}
               logAction={logAction}
@@ -1279,29 +1513,56 @@ export function HeadPortal() {
 
           {activeTab === 'fees' && (
             <div className="space-y-6">
-              <form onSubmit={(e) => void handleCreateFeeAccount(e)} className="bg-white border border-slate-200 rounded-xl p-6 grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
+              <form onSubmit={(e) => void handleCreateFeeAccount(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Create Fee Account</h2>
+                <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Student</label>
+                    <select required value={feeForm.studentId} onChange={(e) => setFeeForm({ ...feeForm, studentId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                      <option value="">Choose student (Portal or Offline)</option>
+                      {allSelectableStudents.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Course / Term</label>
+                    <input required value={feeForm.courseTitle} onChange={(e) => setFeeForm({ ...feeForm, courseTitle: e.target.value })} placeholder="Term or Course Title" className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Total Fee (INR)</label>
+                    <input type="number" min={1} step="0.01" disabled={feeForm.isFreeCourse} required={!feeForm.isFreeCourse} placeholder="Enter amount" value={feeForm.isFreeCourse ? '' : feeForm.totalFee} onChange={(e) => setFeeForm({ ...feeForm, totalFee: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 disabled:bg-slate-100" />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Next Due Date</label>
+                    <input type="date" value={feeForm.nextDueDate} onChange={(e) => setFeeForm({ ...feeForm, nextDueDate: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  </div>
+                  <button type="submit" className="px-4 py-2 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
+                    Create Ledger
+                  </button>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={feeForm.isFreeCourse} onChange={(e) => setFeeForm({ ...feeForm, isFreeCourse: e.target.checked, totalFee: e.target.checked ? '' : feeForm.totalFee })} />
+                  <span>Explicitly mark as Free Course (no tuition fee due — status: <strong>free</strong>)</span>
+                </label>
+              </form>
+
+              <form onSubmit={(e) => void handleApplyFeeWaiver(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
                 <div>
-                  <label className="block text-xs text-slate-600 mb-1">Student</label>
-                  <select required value={feeForm.studentId} onChange={(e) => setFeeForm({ ...feeForm, studentId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                    <option value="">Choose student (Portal or Offline)</option>
-                    {allSelectableStudents.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                  <h2 className="font-display text-base font-semibold text-[#0B1F3A]">Apply Institutional Fee Waiver</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">Adjusts fee ledger waived amount and remaining due balance with a required audit reason. Separate from payment status waivers.</p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                  <select required value={waiverForm.feeAccountId} onChange={(e) => setWaiverForm({ ...waiverForm, feeAccountId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
+                    <option value="">Select Fee Ledger</option>
+                    {feeAccounts.filter((fa) => fa.dueAmount > 0).map((fa) => (
+                      <option key={fa.id} value={fa.id}>{fa.studentName} · {fa.courseTitle} (Due {formatINR(fa.dueAmount)})</option>
+                    ))}
                   </select>
+                  <input type="number" min={1} step="0.01" required placeholder="Waiver Amount (INR)" value={waiverForm.amount} onChange={(e) => setWaiverForm({ ...waiverForm, amount: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  <input required minLength={3} placeholder="Reason (required for audit log)" value={waiverForm.reason} onChange={(e) => setWaiverForm({ ...waiverForm, reason: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  <button type="submit" className="px-4 py-2 text-sm font-medium border border-[#0B1F3A] text-[#0B1F3A] rounded-lg hover:bg-slate-50 cursor-pointer">
+                    Apply Fee Waiver
+                  </button>
                 </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Course / Term</label>
-                  <input required value={feeForm.courseTitle} onChange={(e) => setFeeForm({ ...feeForm, courseTitle: e.target.value })} placeholder="Intermediate MPC Term 1" className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Total Fee (INR)</label>
-                  <input type="number" min={0} required value={feeForm.totalFee} onChange={(e) => setFeeForm({ ...feeForm, totalFee: Number(e.target.value) })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Next Due Date</label>
-                  <input type="date" value={feeForm.nextDueDate} onChange={(e) => setFeeForm({ ...feeForm, nextDueDate: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                </div>
-                <button type="submit" className="px-4 py-2 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
-                  Create Ledger
-                </button>
               </form>
 
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1473,68 +1734,149 @@ export function HeadPortal() {
           )}
 
           {activeTab === 'settings' && (
-            <form onSubmit={(e) => void handleSaveSettings(e)} className="bg-white border border-slate-200 rounded-xl p-6 max-w-2xl space-y-5">
-              <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Centre Operational Status & Contact Details</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-6 max-w-2xl">
+              <form onSubmit={(e) => void handleSaveSettings(e)} className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+                <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Centre Operational Status & Contact Details</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1" htmlFor="settings-adm-status">Admission Status</label>
+                    <select
+                      id="settings-adm-status"
+                      value={resolveAdmissionStatus(settingsForm)}
+                      onChange={(e) => {
+                        const next = e.target.value as AdmissionStatus;
+                        setSettingsForm({ ...settingsForm, admissionStatus: next, admissionsOpen: next === 'open' });
+                      }}
+                      className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white"
+                    >
+                      <option value="closed">Closed</option>
+                      <option value="open">Open</option>
+                      <option value="full">Full</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap items-end gap-5 pb-2">
+                    <label className="flex items-center gap-2 text-sm cursor-pointer">
+                      <input type="checkbox" checked={settingsForm.classesRunning} onChange={(e) => setSettingsForm({ ...settingsForm, classesRunning: e.target.checked })} />
+                      <span>Classes Running</span>
+                    </label>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Status Label</label>
+                    <input value={settingsForm.statusLabel} onChange={(e) => setSettingsForm({ ...settingsForm, statusLabel: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Academic Year</label>
+                    <input value={settingsForm.academicYear} onChange={(e) => setSettingsForm({ ...settingsForm, academicYear: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  </div>
+                </div>
                 <div>
-                  <label className="block text-xs text-slate-600 mb-1" htmlFor="settings-adm-status">Admission Status</label>
-                  <select
-                    id="settings-adm-status"
-                    value={resolveAdmissionStatus(settingsForm)}
-                    onChange={(e) => {
-                      const next = e.target.value as AdmissionStatus;
-                      setSettingsForm({ ...settingsForm, admissionStatus: next, admissionsOpen: next === 'open' });
-                    }}
-                    className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white"
+                  <label className="block text-xs text-slate-600 mb-1">Public Status Message</label>
+                  <textarea rows={3} value={settingsForm.statusMessage} onChange={(e) => setSettingsForm({ ...settingsForm, statusMessage: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Phone</label>
+                    <input value={settingsForm.phone} onChange={(e) => setSettingsForm({ ...settingsForm, phone: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-600 mb-1">Office Email</label>
+                    <input value={settingsForm.email} onChange={(e) => setSettingsForm({ ...settingsForm, email: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">Address</label>
+                  <input value={settingsForm.address} onChange={(e) => setSettingsForm({ ...settingsForm, address: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                </div>
+                <button type="submit" className="px-6 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] cursor-pointer">
+                  Save Centre Settings
+                </button>
+                <p className="text-xs text-slate-500">
+                  Receipt helper check: next auto reference format <span className="font-mono">{generateReceiptNumber()}</span>
+                </p>
+                <p className="text-xs text-slate-500">Last updated: {formatTimestampDate(settings.updatedAt)}</p>
+              </form>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-[#0B1F3A]">Counter Reconciliation &amp; Integrity Check</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Previews unique active students versus per-batch and per-course active enrollments. Never modifies data until confirmed.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handlePreviewReconciliation}
+                    className="px-3.5 py-2 text-xs font-medium border border-[#0B1F3A] text-[#0B1F3A] rounded-lg hover:bg-slate-50 cursor-pointer"
                   >
-                    <option value="closed">Closed</option>
-                    <option value="open">Open</option>
-                    <option value="full">Full</option>
-                  </select>
+                    Preview Reconciliation
+                  </button>
                 </div>
-                <div className="flex flex-wrap items-end gap-5 pb-2">
-                  <label className="flex items-center gap-2 text-sm cursor-pointer">
-                    <input type="checkbox" checked={settingsForm.classesRunning} onChange={(e) => setSettingsForm({ ...settingsForm, classesRunning: e.target.checked })} />
-                    <span>Classes Running</span>
-                  </label>
-                </div>
+
+                {reconciliation && (
+                  <div className="space-y-3 text-xs border-t border-slate-200 pt-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono">
+                      <div className="p-2.5 bg-slate-50 rounded border border-slate-200">
+                        <span className="text-slate-500 block">Unique Active Students</span>
+                        {reconciliation.actualTotalActiveStudents}
+                      </div>
+                      <div className="p-2.5 bg-slate-50 rounded border border-slate-200">
+                        <span className="text-slate-500 block">Waiting List</span>
+                        {reconciliation.actualWaitingListCount}
+                      </div>
+                      <div className="p-2.5 bg-slate-50 rounded border border-slate-200">
+                        <span className="text-slate-500 block">Course Enrollments</span>
+                        {Object.values(reconciliation.actualCourseActiveEnrollments).reduce((a, b) => a + b, 0)}
+                      </div>
+                      <div className="p-2.5 bg-slate-50 rounded border border-slate-200">
+                        <span className="text-slate-500 block">Discrepancies</span>
+                        {reconciliation.discrepancies.length}
+                      </div>
+                    </div>
+
+                    {reconciliation.discrepancies.length > 0 && (
+                      <>
+                        <div className="border border-amber-200 bg-amber-50 rounded-lg p-3 space-y-1">
+                          {reconciliation.discrepancies.map((d, idx) => (
+                            <p key={`${d.scope}-${d.key}-${idx}`} className="font-mono text-[11px] text-amber-900">
+                              [{d.scope}] {d.key}: stored={d.stored} → actual={d.actual}
+                            </p>
+                          ))}
+                        </div>
+                        {confirmRepair ? (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleApplyCounterRepair()}
+                              className="px-4 py-2 font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer"
+                            >
+                              Confirm &amp; Repair Counters
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRepair(false)}
+                              className="px-3 py-2 border border-slate-300 rounded-lg cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRepair(true)}
+                            className="px-4 py-2 font-medium bg-amber-700 text-white rounded-lg cursor-pointer"
+                          >
+                            Review &amp; Repair Discrepancies
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Status Label</label>
-                  <input value={settingsForm.statusLabel} onChange={(e) => setSettingsForm({ ...settingsForm, statusLabel: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Academic Year</label>
-                  <input value={settingsForm.academicYear} onChange={(e) => setSettingsForm({ ...settingsForm, academicYear: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs text-slate-600 mb-1">Public Status Message</label>
-                <textarea rows={3} value={settingsForm.statusMessage} onChange={(e) => setSettingsForm({ ...settingsForm, statusMessage: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Phone</label>
-                  <input value={settingsForm.phone} onChange={(e) => setSettingsForm({ ...settingsForm, phone: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Office Email</label>
-                  <input value={settingsForm.email} onChange={(e) => setSettingsForm({ ...settingsForm, email: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs text-slate-600 mb-1">Address</label>
-                <input value={settingsForm.address} onChange={(e) => setSettingsForm({ ...settingsForm, address: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
-              </div>
-              <button type="submit" className="px-6 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] cursor-pointer">
-                Save Centre Settings
-              </button>
-              <p className="text-xs text-slate-500">
-                Receipt helper check: next auto reference format <span className="font-mono">{generateReceiptNumber()}</span>
-              </p>
-              <p className="text-xs text-slate-500">Last updated: {formatTimestampDate(settings.updatedAt)}</p>
-            </form>
+            </div>
           )}
         </>
       )}

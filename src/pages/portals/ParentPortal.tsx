@@ -26,6 +26,7 @@ import { PortalShell, type PortalNavItem } from '../../components/PortalShell';
 import { ReceiptModal } from '../../components/ReceiptModal';
 import { useAuth } from '../../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { openRazorpayCheckout } from '../../lib/razorpay';
 import { generateReferenceCode } from '../../lib/admissions';
 import { EDUCATION_LEVEL_ORDER, LEVEL_LABELS, formatINR, formatTimestampDate, generateReceiptNumber } from '../../lib/constants';
 import type {
@@ -99,29 +100,49 @@ export function ParentPortal() {
   const loadChildRecords = useCallback(async (studentId: string) => {
     if (!studentId) return;
     try {
-      const [enr, att, mrk, asg, mat, fee, pay] = await Promise.all([
+      const [enr, att, mrk, fee, pay] = await Promise.all([
         getDocs(query(collection(db, 'enrollments'), where('studentId', '==', studentId), limit(20))),
         getDocs(query(collection(db, 'attendance'), where('studentId', '==', studentId), limit(60))),
         getDocs(query(collection(db, 'marks'), where('studentId', '==', studentId), limit(40))),
-        getDocs(query(collection(db, 'assignments'), limit(40))),
-        getDocs(query(collection(db, 'studyMaterials'), limit(40))),
         getDocs(query(collection(db, 'feeAccounts'), where('studentId', '==', studentId), limit(20))),
         getDocs(query(collection(db, 'payments'), where('studentId', '==', studentId), limit(30))),
       ]);
-      const enrList = enr.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EnrollmentRecord, 'id'>) }));
-      const enrolledClassIds = new Set(enrList.map((e) => e.classId));
+      const enrList = enr.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<EnrollmentRecord, 'id'>) }))
+        .filter((e) => e.status === 'active');
+      const activeClassIds = Array.from(new Set(enrList.map((e) => e.classId)));
+
+      let asgData: AssignmentRecord[] = [];
+      let matData: StudyMaterialRecord[] = [];
+      if (activeClassIds.length > 0) {
+        const [asgSnaps, matSnaps] = await Promise.all([
+          Promise.all(
+            activeClassIds.map((cid) =>
+              getDocs(query(collection(db, 'assignments'), where('classId', '==', cid), limit(25))),
+            ),
+          ),
+          Promise.all(
+            activeClassIds.map((cid) =>
+              getDocs(query(collection(db, 'studyMaterials'), where('classId', '==', cid), limit(25))),
+            ),
+          ),
+        ]);
+        const asgMap = new Map<string, AssignmentRecord>();
+        asgSnaps.forEach((snap) =>
+          snap.docs.forEach((d) => asgMap.set(d.id, { id: d.id, ...(d.data() as Omit<AssignmentRecord, 'id'>) })),
+        );
+        const matMap = new Map<string, StudyMaterialRecord>();
+        matSnaps.forEach((snap) =>
+          snap.docs.forEach((d) => matMap.set(d.id, { id: d.id, ...(d.data() as Omit<StudyMaterialRecord, 'id'>) })),
+        );
+        asgData = Array.from(asgMap.values());
+        matData = Array.from(matMap.values());
+      }
+
       setAttendance(att.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) })));
       setMarks(mrk.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MarkRecord, 'id'>) })));
-      setAssignments(
-        asg.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<AssignmentRecord, 'id'>) }))
-          .filter((a) => enrolledClassIds.size === 0 || enrolledClassIds.has(a.classId)),
-      );
-      setMaterials(
-        mat.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<StudyMaterialRecord, 'id'>) }))
-          .filter((m) => enrolledClassIds.size === 0 || enrolledClassIds.has(m.classId)),
-      );
+      setAssignments(asgData);
+      setMaterials(matData);
       setFeeAccounts(fee.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FeeAccountRecord, 'id'>) })));
       setPayments(pay.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FeePaymentRecord, 'id'>) })));
     } catch (err) {
@@ -161,29 +182,47 @@ export function ParentPortal() {
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !activeChild || !payForm.feeAccountId || !offlinePayEnabled) return;
-    await addDoc(collection(db, 'payments'), {
-      feeAccountId: payForm.feeAccountId,
-      studentId: activeChild.studentId,
-      studentName: activeChild.studentName,
-      recordedBy: user.uid,
-      amount: Number(payForm.amount),
-      method: payForm.method,
-      referenceId: payForm.referenceId.trim(),
-      status: 'pending_verification',
-      receiptNumber: generateReceiptNumber(),
-      notes: 'Submitted by parent — awaiting Head verification',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    setPayForm({ feeAccountId: '', amount: '', method: 'upi', referenceId: '' });
-    showToast('Payment submitted for Head verification.');
-    await loadChildRecords(activeChild.studentId);
+    const selectedAccount = feeAccounts.find((fa) => fa.id === payForm.feeAccountId);
+    if (!selectedAccount || selectedAccount.studentId !== activeChild.studentId) {
+      showToast('Selected fee ledger does not match this student.');
+      return;
+    }
+    if (selectedAccount.isFreeCourse || selectedAccount.dueAmount <= 0) {
+      showToast('No outstanding balance remains on this fee ledger.');
+      return;
+    }
+    try {
+      await addDoc(collection(db, 'payments'), {
+        feeAccountId: payForm.feeAccountId,
+        studentId: activeChild.studentId,
+        studentName: activeChild.studentName,
+        recordedBy: user.uid,
+        amount: Number(payForm.amount),
+        method: payForm.method,
+        referenceId: payForm.referenceId.trim(),
+        status: 'pending_verification',
+        receiptNumber: generateReceiptNumber(),
+        notes: 'Submitted by parent — awaiting Head verification',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setPayForm({ feeAccountId: '', amount: '', method: 'upi', referenceId: '' });
+      showToast('Payment submitted for Head verification.');
+      await loadChildRecords(activeChild.studentId);
+    } catch {
+      showToast('Unable to submit offline payment right now.');
+    }
   };
 
   const handleTryRazorpay = async () => {
     setRzNotice('');
     if (!payForm.feeAccountId) {
       setRzNotice('Select a fee ledger first.');
+      return;
+    }
+    const selectedAccount = feeAccounts.find((fa) => fa.id === payForm.feeAccountId);
+    if (selectedAccount?.isFreeCourse || (selectedAccount && selectedAccount.dueAmount <= 0)) {
+      setRzNotice('No outstanding fee balance remains on this ledger.');
       return;
     }
     try {
@@ -196,12 +235,86 @@ export function ParentPortal() {
         },
         body: JSON.stringify({ feeAccountId: payForm.feeAccountId }),
       });
-      const data = (await resp.json()) as { error?: string; orderId?: string; amountInr?: number };
-      if (!resp.ok) {
+      const data = (await resp.json()) as {
+        error?: string;
+        orderId?: string;
+        amount?: number;
+        amountInr?: number;
+        currency?: string;
+        keyId?: string;
+      };
+      if (!resp.ok || !data.orderId || !data.keyId || !data.amount) {
         setRzNotice(data.error || 'Online payments are not available right now.');
         return;
       }
-      setRzNotice(`Order ${data.orderId} prepared for ${formatINR(data.amountInr ?? 0)}. Complete checkout via Razorpay.`);
+
+      const opened = await openRazorpayCheckout(
+        {
+          key: data.keyId,
+          amount: data.amount,
+          currency: data.currency || 'INR',
+          name: 'Sri Gayatri Tuition Center',
+          description: selectedAccount?.courseTitle || 'Tuition Fee Payment',
+          order_id: data.orderId,
+          prefill: {
+            name: user?.displayName || undefined,
+            email: user?.email || undefined,
+          },
+          theme: { color: '#0B1F3A' },
+          modal: {
+            ondismiss: () => {
+              setRzNotice('Checkout closed before payment completion. No amount was credited.');
+            },
+          },
+          handler: (response) => {
+            void (async () => {
+              try {
+                const verifyResp = await fetch('/api/payments/razorpay/verify', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token || ''}`,
+                  },
+                  body: JSON.stringify({
+                    razorpay_order_id: response.razorpay_order_id,
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_signature: response.razorpay_signature,
+                  }),
+                });
+                const verifyData = (await verifyResp.json()) as {
+                  verified?: boolean;
+                  pendingCapture?: boolean;
+                  error?: string;
+                  receiptNumber?: string;
+                };
+                if (!verifyResp.ok) {
+                  setRzNotice(verifyData.error || 'Payment verification failed. Contact the centre office with your payment ID.');
+                  return;
+                }
+                if (verifyData.pendingCapture) {
+                  setRzNotice(
+                    `Payment authorized (Receipt ${verifyData.receiptNumber || response.razorpay_payment_id}) and awaiting final bank capture. The fee balance will update once captured.`,
+                  );
+                } else if (verifyData.verified) {
+                  setRzNotice(`Payment verified and credited (Receipt ${verifyData.receiptNumber || response.razorpay_payment_id}).`);
+                  showToast('Online payment verified and receipt issued.');
+                }
+                if (activeChild) {
+                  await loadChildRecords(activeChild.studentId);
+                }
+              } catch {
+                setRzNotice('Network error while verifying payment. Refresh receipts before retrying.');
+              }
+            })();
+          },
+        },
+        (reason) => {
+          setRzNotice(reason);
+        },
+      );
+      if (opened) {
+        setRzNotice(`Razorpay checkout opened for ${formatINR(data.amountInr ?? 0)}.`);
+      }
     } catch {
       setRzNotice('Unable to reach the payment service right now.');
     }
@@ -426,16 +539,25 @@ export function ParentPortal() {
                 ) : (
                   feeAccounts.map((fa) => (
                     <div key={fa.id} className="bg-white border border-slate-200 rounded-xl p-6 space-y-2 text-sm">
-                      <h3 className="font-display text-lg font-semibold text-[#0B1F3A]">{fa.courseTitle}</h3>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="font-display text-lg font-semibold text-[#0B1F3A]">{fa.courseTitle}</h3>
+                        <span className="text-xs font-medium capitalize px-2 py-0.5 rounded bg-slate-100 text-[#0B1F3A]">
+                          {fa.isFreeCourse ? 'Free' : fa.status}
+                        </span>
+                      </div>
                       <p className="text-xs text-slate-500">
-                        {fa.academicYear} · Status: {fa.status}
+                        {fa.academicYear}
                         {fa.nextDueDate ? ` · Due by ${fa.nextDueDate}` : ''}
                       </p>
-                      <div className="pt-2 grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
-                        <div><span className="text-slate-500 block">Total</span>{formatINR(fa.totalFee)}</div>
+                      <div className="pt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs tabular-nums">
+                        <div><span className="text-slate-500 block">Total</span>{fa.isFreeCourse ? 'Free' : formatINR(fa.totalFee)}</div>
                         <div><span className="text-slate-500 block">Paid</span>{formatINR(fa.paidAmount)}</div>
+                        <div><span className="text-slate-500 block">Waived</span>{formatINR(fa.waivedAmount ?? 0)}</div>
                         <div><span className="text-slate-500 block">Due</span>{formatINR(fa.dueAmount)}</div>
                       </div>
+                      {fa.waiverReason && (
+                        <p className="text-[11px] text-slate-500 pt-1">Waiver note: {fa.waiverReason}</p>
+                      )}
                     </div>
                   ))
                 )}

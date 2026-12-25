@@ -158,3 +158,169 @@ export function computeSubmissionFingerprint(kind: string, studentName: string, 
   const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
   return `${kind}:${norm(studentName)}:${phone.replace(/\D/g, '')}:${level}`;
 }
+
+export interface CounterDiscrepancy {
+  scope: 'total_students' | 'level_students' | 'course_enrollments' | 'waiting_list' | 'batch_enrollments';
+  key: string;
+  stored: number;
+  actual: number;
+}
+
+export interface ReconciliationResult {
+  actualTotalActiveStudents: number;
+  actualLevelActiveStudents: Record<EducationLevel, number>;
+  actualCourseActiveEnrollments: Record<string, number>;
+  actualWaitingListCount: number;
+  actualBatchCounts: Record<string, number>;
+  discrepancies: CounterDiscrepancy[];
+}
+
+/**
+ * Computes authoritative unique-active-student counters and per-batch active enrollment counters
+ * directly from source records without modifying any data.
+ */
+export function reconcileCounters(params: {
+  studentRecords: Array<{ studentId: string; educationLevel: EducationLevel; status: string }>;
+  classes: Array<{ id: string; name: string; courseId: string; enrolledCount?: number }>;
+  enrollments: Array<{ classId: string; courseId: string; studentId: string; status: string }>;
+  waitingList: Array<{ status: string }>;
+  storedSettings: Partial<CentreSettings>;
+}): ReconciliationResult {
+  const { studentRecords, classes, enrollments, waitingList, storedSettings } = params;
+
+  const uniqueActiveStudents = new Set<string>();
+  const actualLevelActiveStudents = normalizeLevelMap(undefined);
+  for (const stu of studentRecords) {
+    if (stu.status === 'active' && stu.studentId && !uniqueActiveStudents.has(stu.studentId)) {
+      uniqueActiveStudents.add(stu.studentId);
+      if (stu.educationLevel in actualLevelActiveStudents) {
+        actualLevelActiveStudents[stu.educationLevel] += 1;
+      }
+    }
+  }
+  const actualTotalActiveStudents = uniqueActiveStudents.size;
+
+  const actualBatchCounts: Record<string, number> = {};
+  const actualCourseActiveEnrollments: Record<string, number> = {};
+  for (const cls of classes) {
+    actualBatchCounts[cls.id] = 0;
+  }
+  const seenBatchStudent = new Set<string>();
+  for (const enr of enrollments) {
+    if (enr.status !== 'active') continue;
+    const key = `${enr.classId}_${enr.studentId}`;
+    if (seenBatchStudent.has(key)) continue;
+    seenBatchStudent.add(key);
+    actualBatchCounts[enr.classId] = (actualBatchCounts[enr.classId] ?? 0) + 1;
+    if (enr.courseId) {
+      actualCourseActiveEnrollments[enr.courseId] = (actualCourseActiveEnrollments[enr.courseId] ?? 0) + 1;
+    }
+  }
+
+  const actualWaitingListCount = waitingList.filter((w) => w.status === 'waiting').length;
+
+  const discrepancies: CounterDiscrepancy[] = [];
+  const storedTotal = Number(storedSettings.enrolledCount ?? 0);
+  if (storedTotal !== actualTotalActiveStudents) {
+    discrepancies.push({
+      scope: 'total_students',
+      key: 'enrolledCount',
+      stored: storedTotal,
+      actual: actualTotalActiveStudents,
+    });
+  }
+
+  const storedLevels = normalizeLevelMap(storedSettings.levelEnrolledCounts);
+  for (const lvl of Object.keys(actualLevelActiveStudents) as EducationLevel[]) {
+    if (storedLevels[lvl] !== actualLevelActiveStudents[lvl]) {
+      discrepancies.push({
+        scope: 'level_students',
+        key: lvl,
+        stored: storedLevels[lvl],
+        actual: actualLevelActiveStudents[lvl],
+      });
+    }
+  }
+
+  const storedCourses = storedSettings.courseEnrolledCounts ?? {};
+  const allCourseIds = new Set([...Object.keys(storedCourses), ...Object.keys(actualCourseActiveEnrollments)]);
+  for (const cid of allCourseIds) {
+    const sVal = Math.max(0, Number(storedCourses[cid] ?? 0) || 0);
+    const aVal = actualCourseActiveEnrollments[cid] ?? 0;
+    if (sVal !== aVal) {
+      discrepancies.push({
+        scope: 'course_enrollments',
+        key: cid,
+        stored: sVal,
+        actual: aVal,
+      });
+    }
+  }
+
+  const storedWl = Number(storedSettings.waitingListCount ?? 0);
+  if (storedWl !== actualWaitingListCount) {
+    discrepancies.push({
+      scope: 'waiting_list',
+      key: 'waitingListCount',
+      stored: storedWl,
+      actual: actualWaitingListCount,
+    });
+  }
+
+  for (const cls of classes) {
+    const storedBatch = Number(cls.enrolledCount ?? 0);
+    const actualBatch = actualBatchCounts[cls.id] ?? 0;
+    if (storedBatch !== actualBatch) {
+      discrepancies.push({
+        scope: 'batch_enrollments',
+        key: `${cls.name} (${cls.id})`,
+        stored: storedBatch,
+        actual: actualBatch,
+      });
+    }
+  }
+
+  return {
+    actualTotalActiveStudents,
+    actualLevelActiveStudents,
+    actualCourseActiveEnrollments,
+    actualWaitingListCount,
+    actualBatchCounts,
+    discrepancies,
+  };
+}
+
+export function computeFeeAccountBalances(params: {
+  totalFee: number;
+  paidAmount: number;
+  waivedAmount?: number;
+  isFreeCourse?: boolean;
+}): {
+  totalFee: number;
+  paidAmount: number;
+  waivedAmount: number;
+  dueAmount: number;
+  status: 'pending' | 'partial' | 'paid' | 'waived' | 'free';
+} {
+  const totalFee = Math.max(0, Number(params.totalFee) || 0);
+  const paidAmount = Math.max(0, Number(params.paidAmount) || 0);
+  const waivedAmount = Math.max(0, Number(params.waivedAmount ?? 0) || 0);
+  const isFree = Boolean(params.isFreeCourse) && totalFee === 0;
+  const dueAmount = Math.max(0, Math.round((totalFee - paidAmount - waivedAmount) * 100) / 100);
+
+  let status: 'pending' | 'partial' | 'paid' | 'waived' | 'free';
+  if (isFree) {
+    status = 'free';
+  } else if (dueAmount === 0 && waivedAmount >= totalFee && totalFee > 0 && paidAmount === 0) {
+    status = 'waived';
+  } else if (dueAmount === 0 && (paidAmount > 0 || waivedAmount > 0)) {
+    status = 'paid';
+  } else if (paidAmount > 0 || waivedAmount > 0) {
+    status = 'partial';
+  } else {
+    status = 'pending';
+  }
+
+  return { totalFee, paidAmount, waivedAmount, dueAmount, status };
+}
+

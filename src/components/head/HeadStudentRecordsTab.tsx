@@ -1,26 +1,38 @@
 import { useState } from 'react';
-import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
-import { UserPlus } from 'lucide-react';
+import {
+  collection,
+  doc,
+  getDocs,
+  query,
+  runTransaction,
+  serverTimestamp,
+  where,
+} from 'firebase/firestore';
+import { Link2, Unlink, UserPlus } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { generateOfflineStudentId, normalizeLevelMap } from '../../lib/admissions';
 import { EDUCATION_LEVEL_ORDER, LEVEL_LABELS } from '../../lib/constants';
 import type {
   CentreSettings,
+  ClassBatch,
   EducationLevel,
+  EnrollmentRecord,
   LearningMethod,
   LearningMode,
+  ParentStudentLink,
   PreferredLanguage,
   StudentRecord,
 } from '../../lib/types';
 
 interface Props {
   studentRecords: StudentRecord[];
+  actorUid?: string;
   onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
   logAction: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
 }
 
-export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logAction }: Props) {
+export function HeadStudentRecordsTab({ studentRecords, actorUid, onRefresh, onToast, logAction }: Props) {
   const [form, setForm] = useState({
     fullName: '',
     educationLevel: 'school' as EducationLevel,
@@ -37,6 +49,7 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
     notes: '',
   });
   const [saving, setSaving] = useState(false);
+  const [linkDrafts, setLinkDrafts] = useState<Record<string, string>>({});
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,9 +65,19 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
       const linkedUid = form.accountUid.trim();
       const studentRef = doc(db, 'studentRecords', studentId);
       const settingsRef = doc(db, 'settings', 'public');
+      const linkRef = linkedUid ? doc(db, 'studentAccountLinks', linkedUid) : null;
 
       await runTransaction(db, async (tx) => {
-        const settingsSnap = await tx.get(settingsRef);
+        // Strict all-reads-before-writes transaction
+        const [settingsSnap, linkSnap] = await Promise.all([
+          tx.get(settingsRef),
+          linkRef ? tx.get(linkRef) : Promise.resolve(null),
+        ]);
+
+        if (linkRef && linkSnap?.exists()) {
+          throw new Error(`Auth UID "${linkedUid}" is already linked to another student record.`);
+        }
+
         tx.set(studentRef, {
           studentId,
           fullName: form.fullName.trim(),
@@ -76,6 +99,15 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+
+        if (linkRef && linkedUid) {
+          tx.set(linkRef, {
+            accountUid: linkedUid,
+            studentId,
+            linkedBy: actorUid || 'head',
+            linkedAt: serverTimestamp(),
+          });
+        }
 
         if (settingsSnap.exists()) {
           const sData = settingsSnap.data() as CentreSettings;
@@ -111,10 +143,102 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
       onToast(`Created student record ${studentId}.`);
       await onRefresh();
     } catch (err) {
-      console.error(err);
-      onToast('Could not create student record.');
+      onToast(err instanceof Error ? err.message : 'Could not create student record.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleLinkAuthUid = async (record: StudentRecord) => {
+    const newUid = (linkDrafts[record.id] || '').trim();
+    if (!newUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(newUid)) {
+      onToast('Enter a valid Firebase Auth UID.');
+      return;
+    }
+    const recRef = doc(db, 'studentRecords', record.id);
+    const linkRef = doc(db, 'studentAccountLinks', newUid);
+    try {
+      const enrSnap = await getDocs(
+        query(collection(db, 'enrollments'), where('studentId', '==', record.studentId)),
+      );
+      const activeClassIds = enrSnap.docs
+        .map((d) => d.data() as EnrollmentRecord)
+        .filter((e) => e.status === 'active')
+        .map((e) => e.classId);
+
+      await runTransaction(db, async (tx) => {
+        const [recSnap, linkSnap] = await Promise.all([tx.get(recRef), tx.get(linkRef)]);
+        if (!recSnap.exists()) throw new Error('Student record not found.');
+        const current = recSnap.data() as StudentRecord;
+        if (current.accountUid && current.accountUid !== newUid) {
+          throw new Error(`This student is already linked to UID ${current.accountUid}. Unlink it first.`);
+        }
+        if (linkSnap.exists()) {
+          const existing = linkSnap.data() as { studentId: string };
+          if (existing.studentId !== record.studentId) {
+            throw new Error(`Auth UID "${newUid}" is already linked to student ${existing.studentId}.`);
+          }
+        }
+        tx.update(recRef, {
+          accountUid: newUid,
+          authUid: newUid,
+          hasAuthAccount: true,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(linkRef, {
+          accountUid: newUid,
+          studentId: record.studentId,
+          linkedBy: actorUid || 'head',
+          linkedAt: serverTimestamp(),
+        });
+        for (const classId of activeClassIds) {
+          tx.set(doc(db, 'classAccess', `${classId}_${newUid}`), {
+            classId,
+            uid: newUid,
+            studentId: record.studentId,
+            accessType: 'student',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+      await logAction('student_account_linked', 'studentRecords', record.id, `${record.studentId} <-> ${newUid}`);
+      setLinkDrafts((prev) => ({ ...prev, [record.id]: '' }));
+      onToast(`Linked Auth UID ${newUid} to ${record.fullName}.`);
+      await onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not link Auth UID.');
+    }
+  };
+
+  const handleUnlinkAuthUid = async (record: StudentRecord) => {
+    const existingUid = record.accountUid || record.authUid;
+    if (!existingUid) return;
+    const recRef = doc(db, 'studentRecords', record.id);
+    const linkRef = doc(db, 'studentAccountLinks', existingUid);
+    try {
+      const enrSnap = await getDocs(
+        query(collection(db, 'enrollments'), where('studentId', '==', record.studentId)),
+      );
+      const classIds = enrSnap.docs.map((d) => (d.data() as EnrollmentRecord).classId);
+      await runTransaction(db, async (tx) => {
+        const recSnap = await tx.get(recRef);
+        if (!recSnap.exists()) throw new Error('Student record not found.');
+        tx.update(recRef, {
+          accountUid: '',
+          authUid: '',
+          hasAuthAccount: false,
+          updatedAt: serverTimestamp(),
+        });
+        tx.delete(linkRef);
+        for (const classId of classIds) {
+          tx.delete(doc(db, 'classAccess', `${classId}_${existingUid}`));
+        }
+      });
+      await logAction('student_account_unlinked', 'studentRecords', record.id, `Unlinked ${existingUid}`);
+      onToast(`Unlinked Auth UID from ${record.fullName}.`);
+      await onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not unlink Auth UID.');
     }
   };
 
@@ -122,34 +246,96 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
     const recRef = doc(db, 'studentRecords', record.id);
     const settingsRef = doc(db, 'settings', 'public');
     try {
+      const deactivating = record.status === 'active' && status !== 'active';
+      const activeEnrDocs = deactivating
+        ? (await getDocs(query(collection(db, 'enrollments'), where('studentId', '==', record.studentId)))).docs.filter(
+            (d) => (d.data() as EnrollmentRecord).status === 'active',
+          )
+        : [];
+      const parentLinksSnap = deactivating
+        ? await getDocs(query(collection(db, 'parentStudentLinks'), where('studentId', '==', record.studentId)))
+        : null;
+      const parentIds = parentLinksSnap
+        ? parentLinksSnap.docs.map((d) => (d.data() as ParentStudentLink).parentId)
+        : [];
+
       await runTransaction(db, async (tx) => {
-        const [recSnap, settingsSnap] = await Promise.all([tx.get(recRef), tx.get(settingsRef)]);
+        // Read all affected documents BEFORE any writes
+        const classRefs = activeEnrDocs.map((d) => doc(db, 'classes', (d.data() as EnrollmentRecord).classId));
+        const enrRefs = activeEnrDocs.map((d) => doc(db, 'enrollments', d.id));
+        const [recSnap, settingsSnap, classSnaps, enrSnaps] = await Promise.all([
+          tx.get(recRef),
+          tx.get(settingsRef),
+          Promise.all(classRefs.map((ref) => tx.get(ref))),
+          Promise.all(enrRefs.map((ref) => tx.get(ref))),
+        ]);
+
         if (!recSnap.exists()) throw new Error('Student record not found.');
         const prev = recSnap.data() as StudentRecord;
-        tx.update(recRef, {
-          status,
-          updatedAt: serverTimestamp(),
-        });
-
         const delta =
           prev.status === 'active' && status !== 'active'
             ? -1
             : prev.status !== 'active' && status === 'active'
               ? 1
               : 0;
-        if (delta !== 0 && settingsSnap.exists()) {
+
+        tx.update(recRef, {
+          status,
+          updatedAt: serverTimestamp(),
+        });
+
+        const courseDecrements: Record<string, number> = {};
+        if (prev.status === 'active' && status !== 'active') {
+          for (let i = 0; i < enrSnaps.length; i += 1) {
+            const eSnap = enrSnaps[i];
+            if (!eSnap.exists()) continue;
+            const eData = eSnap.data() as EnrollmentRecord;
+            if (eData.status !== 'active') continue;
+            tx.update(enrRefs[i], { status: 'withdrawn' });
+
+            const cSnap = classSnaps[i];
+            if (cSnap.exists()) {
+              const cData = cSnap.data() as ClassBatch;
+              tx.update(classRefs[i], {
+                enrolledCount: Math.max(0, Number(cData.enrolledCount ?? 1) - 1),
+              });
+            }
+            if (eData.courseId) {
+              courseDecrements[eData.courseId] = (courseDecrements[eData.courseId] ?? 0) + 1;
+            }
+            if (prev.accountUid) {
+              tx.delete(doc(db, 'classAccess', `${eData.classId}_${prev.accountUid}`));
+            }
+            for (const pid of parentIds) {
+              tx.delete(doc(db, 'classAccess', `${eData.classId}_${pid}`));
+            }
+          }
+        }
+
+        if ((delta !== 0 || Object.keys(courseDecrements).length > 0) && settingsSnap.exists()) {
           const sData = settingsSnap.data() as CentreSettings;
           const nextTotal = Math.max(0, Number(sData.enrolledCount ?? 0) + delta);
           const levelMap = normalizeLevelMap(sData.levelEnrolledCounts);
           levelMap[prev.educationLevel] = Math.max(0, levelMap[prev.educationLevel] + delta);
+          const courseMap: Record<string, number> = { ...(sData.courseEnrolledCounts ?? {}) };
+          for (const [cid, dec] of Object.entries(courseDecrements)) {
+            courseMap[cid] = Math.max(0, Number(courseMap[cid] ?? 0) - dec);
+          }
           tx.update(settingsRef, {
             enrolledCount: nextTotal,
             levelEnrolledCounts: levelMap,
+            courseEnrolledCounts: courseMap,
             updatedAt: serverTimestamp(),
           });
         }
       });
-      await logAction('student_record_status', 'studentRecords', record.id, `${record.fullName} -> ${status}`);
+
+      await logAction(
+        'student_record_status',
+        'studentRecords',
+        record.id,
+        `${record.fullName} -> ${status}${deactivating && activeEnrDocs.length > 0 ? ` (withdrew ${activeEnrDocs.length} active enrollment(s))` : ''}`,
+      );
       onToast(`Updated ${record.fullName} to ${status}.`);
       await onRefresh();
     } catch (err) {
@@ -163,7 +349,7 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
         <div>
           <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Add Offline / Manual Student Record</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            No email, phone, or Firebase Auth account is required. You can enroll this student in batches, track attendance/marks/fees, and link a Parent account at any time.
+            No email, phone, or Firebase Auth account is required. Each Firebase Auth UID can be linked to strictly one student record.
           </p>
         </div>
 
@@ -211,39 +397,71 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                   <th className="py-3 px-5">Student ID / Name</th>
                   <th className="py-3 px-5">Level / Class</th>
-                  <th className="py-3 px-5">Guardian</th>
+                  <th className="py-3 px-5">Linked Auth UID (1:1)</th>
                   <th className="py-3 px-5">Source</th>
                   <th className="py-3 px-5 text-right">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {studentRecords.map((r) => (
-                  <tr key={r.id}>
-                    <td className="py-3 px-5">
-                      <p className="font-medium text-[#0B1F3A]">{r.fullName}</p>
-                      <p className="font-mono text-[11px] text-slate-500">{r.studentId}</p>
-                    </td>
-                    <td className="py-3 px-5 text-xs text-slate-600">
-                      {LEVEL_LABELS[r.educationLevel]} {r.currentClass ? `· ${r.currentClass}` : ''}
-                    </td>
-                    <td className="py-3 px-5 text-xs text-slate-600">
-                      {r.guardianName || '—'} {r.guardianPhone ? `(${r.guardianPhone})` : ''}
-                    </td>
-                    <td className="py-3 px-5 text-xs capitalize text-slate-600">{r.enrollmentSource}</td>
-                    <td className="py-3 px-5 text-right">
-                      <select
-                        value={r.status}
-                        onChange={(e) => void handleStatusChange(r, e.target.value as StudentRecord['status'])}
-                        className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
-                      >
-                        <option value="active">Active</option>
-                        <option value="inactive">Inactive</option>
-                        <option value="graduated">Graduated</option>
-                        <option value="withdrawn">Withdrawn</option>
-                      </select>
-                    </td>
-                  </tr>
-                ))}
+                {studentRecords.map((r) => {
+                  const linkedUid = r.accountUid || r.authUid || '';
+                  return (
+                    <tr key={r.id}>
+                      <td className="py-3 px-5">
+                        <p className="font-medium text-[#0B1F3A]">{r.fullName}</p>
+                        <p className="font-mono text-[11px] text-slate-500">{r.studentId}</p>
+                      </td>
+                      <td className="py-3 px-5 text-xs text-slate-600">
+                        {LEVEL_LABELS[r.educationLevel]} {r.currentClass ? `· ${r.currentClass}` : ''}
+                      </td>
+                      <td className="py-3 px-5">
+                        {linkedUid ? (
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                              {linkedUid.slice(0, 12)}…
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleUnlinkAuthUid(r)}
+                              className="inline-flex items-center gap-1 text-red-700 hover:underline cursor-pointer"
+                            >
+                              <Unlink className="w-3 h-3" /> Unlink
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              placeholder="Firebase Auth UID"
+                              value={linkDrafts[r.id] || ''}
+                              onChange={(e) => setLinkDrafts((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                              className="w-36 text-[11px] font-mono border border-slate-300 rounded px-2 py-1"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleLinkAuthUid(r)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] bg-[#0B1F3A] text-white rounded cursor-pointer"
+                            >
+                              <Link2 className="w-3 h-3" /> Link
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-5 text-xs capitalize text-slate-600">{r.enrollmentSource}</td>
+                      <td className="py-3 px-5 text-right">
+                        <select
+                          value={r.status}
+                          onChange={(e) => void handleStatusChange(r, e.target.value as StudentRecord['status'])}
+                          className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                        >
+                          <option value="active">Active</option>
+                          <option value="inactive">Inactive</option>
+                          <option value="graduated">Graduated</option>
+                          <option value="withdrawn">Withdrawn</option>
+                        </select>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

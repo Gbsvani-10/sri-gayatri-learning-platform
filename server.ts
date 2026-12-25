@@ -10,16 +10,30 @@ import { getAuth } from 'firebase-admin/auth';
 import { z } from 'zod';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import {
-  IdempotencyLedger,
   SlidingWindowRateLimiter,
   authorizeAiRole,
   extractFirestoreField,
+  hashClientKey,
+  normalizeEnquiryDedupKey,
   validateAuthoritativePayment,
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
   type AuthoritativeFeeAccount,
   type TrustedProfileSnapshot,
 } from './server/security.ts';
+import {
+  createPaymentOrderRecord,
+  DurableStoreUnavailableError,
+  getPaymentOrderRecord,
+  PaymentLedgerError,
+  probeDurableStore,
+  recordCapturedPaymentTx,
+  recordEnquiryWithDedup,
+  recordPendingAuthorizedPaymentTx,
+  recordWebhookFailureTx,
+  recordWebhookRefundTx,
+} from './server/durableStore.ts';
+import { logStructured } from './server/logger.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -108,16 +122,11 @@ const geminiClient = process.env.GEMINI_API_KEY
     })
   : null;
 
-const webhookEventLedger = new IdempotencyLedger();
-const verifiedPaymentLedger = new IdempotencyLedger();
-const pendingOrders = new Map<
-  string,
-  { feeAccountId: string; studentId: string; payerUid: string; amountPaise: number; receiptNumber: string; createdAt: number }
->();
-
 const aiMinuteLimiter = new SlidingWindowRateLimiter(60_000, 15);
 const aiDailyLimiter = new SlidingWindowRateLimiter(24 * 60 * 60 * 1000, 120);
 const paymentOrderLimiter = new SlidingWindowRateLimiter(60_000, 10);
+const enquiryMinuteLimiter = new SlidingWindowRateLimiter(60_000, 5);
+const enquiryHourlyLimiter = new SlidingWindowRateLimiter(60 * 60 * 1000, 20);
 
 /**
  * CRITICAL: Register Razorpay webhook with express.raw() BEFORE express.json()
@@ -126,7 +135,7 @@ const paymentOrderLimiter = new SlidingWindowRateLimiter(60_000, 10);
 app.post(
   '/api/payments/razorpay/webhook',
   express.raw({ type: 'application/json', limit: '1mb' }),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
     if (!webhookSecret) {
       res.status(503).json({ error: 'Webhook secret is not configured.' });
@@ -141,14 +150,31 @@ app.post(
 
     const signature = String(req.headers['x-razorpay-signature'] || '');
     if (!verifyRazorpayWebhookSignature(rawBody, signature, webhookSecret)) {
-      console.warn('[Razorpay Webhook] Signature verification failed');
+      logStructured('warn', 'razorpay_webhook_invalid_signature');
       res.status(400).json({ error: 'Invalid webhook signature.' });
       return;
     }
 
     let parsed: {
       event?: string;
-      payload?: { payment?: { entity?: { id?: string; order_id?: string; amount?: number; currency?: string; status?: string } } };
+      payload?: {
+        payment?: {
+          entity?: {
+            id?: string;
+            order_id?: string;
+            amount?: number;
+            currency?: string;
+            status?: string;
+          };
+        };
+        refund?: {
+          entity?: {
+            id?: string;
+            payment_id?: string;
+            amount?: number;
+          };
+        };
+      };
     };
     try {
       parsed = JSON.parse(rawBody.toString('utf8'));
@@ -157,24 +183,80 @@ app.post(
       return;
     }
 
-    const eventId = String(
-      req.headers['x-razorpay-event-id'] ||
-        `${parsed.event || 'evt'}:${parsed.payload?.payment?.entity?.id || 'none'}`,
-    );
-
-    if (!webhookEventLedger.record(eventId)) {
-      res.status(200).json({ received: true, duplicate: true });
-      return;
-    }
-
+    const eventType = String(parsed.event || 'unknown');
     const paymentEntity = parsed.payload?.payment?.entity;
-    if (paymentEntity?.id && paymentEntity.status === 'captured') {
-      verifiedPaymentLedger.record(paymentEntity.id);
-    }
+    const refundEntity = parsed.payload?.refund?.entity;
+    const rawEventId = String(
+      req.headers['x-razorpay-event-id'] ||
+        `${eventType}_${paymentEntity?.id || refundEntity?.id || 'none'}`,
+    );
+    const eventId = rawEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 140);
 
-    // Never log secrets, raw payloads, or personal data
-    console.info(`[Razorpay Webhook] Verified event=${parsed.event || 'unknown'}`);
-    res.status(200).json({ received: true, duplicate: false, event: parsed.event ?? 'unknown' });
+    try {
+      if (eventType === 'payment.captured' && paymentEntity?.id && paymentEntity.order_id && paymentEntity.status === 'captured') {
+        const result = await recordCapturedPaymentTx(adminApp, {
+          orderId: paymentEntity.order_id,
+          paymentId: paymentEntity.id,
+          amountPaise: Number(paymentEntity.amount || 0),
+          currency: String(paymentEntity.currency || ''),
+          webhookEventId: eventId,
+        });
+        logStructured('info', 'razorpay_webhook_captured', {
+          eventType,
+          duplicate: result.duplicate,
+          orderId: paymentEntity.order_id,
+          paymentId: paymentEntity.id,
+        });
+        res.status(200).json({ received: true, duplicate: result.duplicate, event: eventType });
+        return;
+      }
+
+      if (eventType === 'payment.failed') {
+        const result = await recordWebhookFailureTx(adminApp, {
+          webhookEventId: eventId,
+          orderId: paymentEntity?.order_id,
+          paymentId: paymentEntity?.id,
+        });
+        logStructured('info', 'razorpay_webhook_failed', { eventType, duplicate: result.duplicate });
+        res.status(200).json({ received: true, duplicate: result.duplicate, event: eventType });
+        return;
+      }
+
+      if (
+        (eventType === 'payment.refunded' || eventType === 'refund.processed') &&
+        (refundEntity?.payment_id || paymentEntity?.id)
+      ) {
+        const paymentId = String(refundEntity?.payment_id || paymentEntity?.id);
+        const result = await recordWebhookRefundTx(adminApp, {
+          webhookEventId: eventId,
+          orderId: paymentEntity?.order_id,
+          paymentId,
+          refundAmountPaise: refundEntity?.amount,
+        });
+        logStructured('info', 'razorpay_webhook_refund', { eventType, duplicate: result.duplicate, paymentId });
+        res.status(200).json({ received: true, duplicate: result.duplicate, event: eventType });
+        return;
+      }
+
+      logStructured('info', 'razorpay_webhook_ignored', { eventType });
+      res.status(200).json({ received: true, duplicate: false, event: eventType });
+    } catch (err) {
+      if (err instanceof DurableStoreUnavailableError) {
+        logStructured('error', 'razorpay_webhook_store_unavailable', { eventType, reason: err.message });
+        res.status(503).json({ error: 'Durable payment ledger is not configured.' });
+        return;
+      }
+      if (err instanceof PaymentLedgerError) {
+        logStructured('warn', 'razorpay_webhook_ledger_rejected', { eventType, status: err.statusCode, reason: err.message });
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      logStructured('error', 'razorpay_webhook_error', {
+        eventType,
+        reason: err instanceof Error ? err.message : 'unknown',
+      });
+      res.status(500).json({ error: 'Webhook processing failed. Please retry.' });
+    }
   },
 );
 
@@ -426,14 +508,129 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
   }
 });
 
+// Public Interest Enquiry endpoint with server-side rate limiting, honeypot, normalization & dedup
+const publicEnquirySchema = z.object({
+  enquiryCode: z.string().trim().max(40).optional(),
+  fullName: z.string().trim().min(2).max(120),
+  parentName: z.string().trim().max(120).optional().default(''),
+  email: z
+    .string()
+    .trim()
+    .max(180)
+    .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Invalid email format.')
+    .optional()
+    .default(''),
+  phone: z
+    .string()
+    .trim()
+    .min(8)
+    .max(30)
+    .refine((v) => v.replace(/\D/g, '').length >= 8, 'Phone number must include at least 8 digits.'),
+  educationLevel: z.enum([
+    'kindergarten',
+    'primary',
+    'school',
+    'intermediate',
+    'undergraduate',
+    'postgraduate',
+  ]),
+  currentClass: z.string().trim().max(80).optional().default(''),
+  subject: z.string().trim().min(2).max(140),
+  preferredLanguage: z.enum(['english', 'telugu', 'both']).default('both'),
+  learningMode: z.enum(['individual', 'group', 'undecided']).default('undecided'),
+  learningMethod: z.enum(['offline', 'online', 'undecided']).default('undecided'),
+  message: z.string().trim().max(1200).optional().default(''),
+  consentToContact: z.boolean().refine((v) => v === true, 'Consent is required.'),
+  website: z.string().max(200).optional().default(''),
+});
+
+app.post('/api/enquiries', async (req: Request, res: Response) => {
+  const clientKey = hashClientKey(String(req.ip || req.headers['x-forwarded-for'] || 'anon'));
+  if (!enquiryMinuteLimiter.allow(clientKey) || !enquiryHourlyLimiter.allow(clientKey)) {
+    res.status(429).json({
+      error: 'Too many enquiry submissions from this network. Please wait before submitting again.',
+    });
+    return;
+  }
+
+  const parsed = publicEnquirySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please check your details and try again.' });
+    return;
+  }
+
+  // Honeypot triggered: return synthetic success without persisting anything
+  if (parsed.data.website.trim().length > 0) {
+    res.status(200).json({
+      accepted: true,
+      enquiryCode: parsed.data.enquiryCode || `SGT-ENQ-${new Date().getFullYear()}-BOT`,
+    });
+    return;
+  }
+
+  const d = parsed.data;
+  const dedupKey = normalizeEnquiryDedupKey({
+    fullName: d.fullName,
+    phone: d.phone,
+    educationLevel: d.educationLevel,
+    subject: d.subject,
+  });
+
+  const code = d.enquiryCode || `SGT-ENQ-${new Date().getFullYear()}-${Date.now().toString(36).slice(-5).toUpperCase()}`;
+
+  try {
+    const result = await recordEnquiryWithDedup(adminApp, {
+      dedupKey,
+      cooldownMs: 10 * 60 * 1000,
+      enquiryDoc: {
+        enquiryCode: code,
+        fullName: d.fullName,
+        ...(d.parentName ? { parentName: d.parentName } : {}),
+        ...(d.email ? { email: d.email } : {}),
+        phone: d.phone,
+        educationLevel: d.educationLevel,
+        ...(d.currentClass ? { currentClass: d.currentClass } : {}),
+        subject: d.subject,
+        preferredLanguage: d.preferredLanguage,
+        learningMode: d.learningMode,
+        learningMethod: d.learningMethod,
+        message: d.message || 'Interest registration submitted via website.',
+      },
+    });
+    if (result.duplicate) {
+      res.status(429).json({
+        error: 'A similar enquiry was already received recently. Please wait a few minutes before submitting again.',
+      });
+      return;
+    }
+    res.status(201).json({ accepted: true, id: result.id, enquiryCode: code });
+  } catch (err) {
+    if (err instanceof DurableStoreUnavailableError) {
+      res.status(503).json({
+        error: 'Server-side enquiry protection is unavailable in this environment.',
+        code: 'DURABLE_STORE_UNAVAILABLE',
+      });
+      return;
+    }
+    logStructured('error', 'enquiry_create_error', {
+      reason: err instanceof Error ? err.message : 'unknown',
+    });
+    res.status(500).json({ error: 'Unable to submit enquiry right now. Please try again later.' });
+  }
+});
+
 // Razorpay status endpoint (never exposes secrets)
-app.get('/api/payments/razorpay/config', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/payments/razorpay/config', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
   const keyId = process.env.RAZORPAY_KEY_ID || '';
   const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
-  const configured = Boolean(keyId && keySecret);
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
+  const storeStatus = await probeDurableStore(adminApp);
+  const configured = Boolean(keyId && keySecret && webhookSecret && storeStatus.available);
   res.json({
     configured,
-    keyId: configured ? keyId : null,
+    keyId: keyId && keySecret ? keyId : null,
+    durableStoreAvailable: storeStatus.available,
+    webhookConfigured: Boolean(webhookSecret),
   });
 });
 
@@ -449,6 +646,17 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
     res.status(503).json({
       configured: false,
       error: 'Online Razorpay checkout is not configured yet. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets, or submit an offline UPI / Bank Transfer / Cash reference for Head verification.',
+    });
+    return;
+  }
+
+  // Fail closed if durable Firestore Admin ledger is unavailable (never pretend in-memory Map is durable)
+  const storeStatus = await probeDurableStore(adminApp);
+  if (!storeStatus.available) {
+    res.status(503).json({
+      configured: false,
+      error:
+        'Online Razorpay checkout requires durable server-side Firestore Admin storage, which is not configured in this environment. Use offline payment submission while disabled.',
     });
     return;
   }
@@ -469,15 +677,21 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
   let feeAccount: AuthoritativeFeeAccount | null = null;
   let isAdmin = false;
   let isLinkedParent = false;
+  let linkedStudentId: string | null = null;
 
   try {
-    const [feeDoc, roleInfo, settingsDoc] = await Promise.all([
+    const [feeDoc, roleInfo, settingsDoc, studentLinkDoc] = await Promise.all([
       fetchFirestoreDocAsUser(`feeAccounts/${encodeURIComponent(feeAccountId)}`, user.rawToken),
       resolveTrustedCallerRole(user),
       fetchFirestoreDocAsUser('settings/public', user.rawToken),
+      fetchFirestoreDocAsUser(`studentAccountLinks/${encodeURIComponent(user.uid)}`, user.rawToken),
     ]);
 
     isAdmin = roleInfo.isBootstrappedHead || roleInfo.isAdminDoc;
+    linkedStudentId = studentLinkDoc.exists
+      ? String(extractFirestoreField(studentLinkDoc.fields as never, 'studentId') || '') || null
+      : null;
+
     const onlinePaymentsEnabled = settingsDoc.exists && settingsDoc.fields
       ? Boolean(extractFirestoreField(settingsDoc.fields as never, 'onlinePaymentsEnabled'))
       : false;
@@ -493,7 +707,7 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
 
     const f = feeDoc.fields as never;
     const studentId = String(extractFirestoreField(f, 'studentId') || '');
-    if (studentId && studentId !== user.uid && !isAdmin) {
+    if (studentId && studentId !== user.uid && studentId !== linkedStudentId && !isAdmin) {
       const linkDoc = await fetchFirestoreDocAsUser(
         `parentStudentLinks/${encodeURIComponent(`${user.uid}_${studentId}`)}`,
         user.rawToken,
@@ -508,16 +722,20 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
       courseTitle: String(extractFirestoreField(f, 'courseTitle') || ''),
       totalFee: Number(extractFirestoreField(f, 'totalFee') || 0),
       paidAmount: Number(extractFirestoreField(f, 'paidAmount') || 0),
+      waivedAmount: Number(extractFirestoreField(f, 'waivedAmount') || 0),
       dueAmount: Number(extractFirestoreField(f, 'dueAmount') || 0),
+      isFreeCourse: Boolean(extractFirestoreField(f, 'isFreeCourse')),
       status: String(extractFirestoreField(f, 'status') || 'pending'),
     };
   } catch (err) {
-    console.error('[Fee Account Lookup Error]', err instanceof Error ? err.message : 'unknown');
+    logStructured('error', 'fee_account_lookup_error', {
+      reason: err instanceof Error ? err.message : 'unknown',
+    });
     res.status(503).json({ error: 'Unable to verify fee balance right now. Please try again.' });
     return;
   }
 
-  const check = validateAuthoritativePayment(feeAccount, user.uid, isAdmin, isLinkedParent);
+  const check = validateAuthoritativePayment(feeAccount, user.uid, isAdmin, isLinkedParent, linkedStudentId);
   if (!check.allowed) {
     res.status(403).json({ error: check.reason || 'Payment not permitted.' });
     return;
@@ -552,15 +770,19 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
       return;
     }
 
-    pendingOrders.set(data.id, {
+    await createPaymentOrderRecord(adminApp, {
+      orderId: data.id,
       feeAccountId,
       studentId: feeAccount.studentId,
+      studentName: feeAccount.studentName,
       payerUid: user.uid,
       amountPaise,
+      amountInr: check.amountInr,
+      currency: 'INR',
       receiptNumber,
-      createdAt: Date.now(),
     });
 
+    logStructured('info', 'razorpay_order_created', { orderId: data.id, feeAccountId, amountInr: check.amountInr });
     res.json({
       orderId: data.id,
       amount: amountPaise,
@@ -570,7 +792,13 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
       keyId,
     });
   } catch (err) {
-    console.error('[Razorpay Order Error]', err instanceof Error ? err.message : 'unknown');
+    if (err instanceof DurableStoreUnavailableError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    logStructured('error', 'razorpay_order_error', {
+      reason: err instanceof Error ? err.message : 'unknown',
+    });
     res.status(502).json({ error: 'Could not communicate with Razorpay. Please try again later.' });
   }
 });
@@ -599,23 +827,23 @@ app.post('/api/payments/razorpay/verify', requireAuth, async (req: Authenticated
 
   // 1. Constant-time HMAC-SHA256 signature verification
   if (!verifyRazorpayPaymentSignature(razorpay_order_id, razorpay_payment_id, razorpay_signature, keySecret)) {
+    logStructured('warn', 'razorpay_verify_invalid_signature', { orderId: razorpay_order_id });
     res.status(400).json({ verified: false, error: 'Payment signature verification failed.' });
     return;
   }
 
-  // 2. Prevent duplicate payment recording
-  if (verifiedPaymentLedger.has(razorpay_payment_id)) {
-    res.status(200).json({
-      verified: true,
-      duplicate: true,
-      paymentId: razorpay_payment_id,
-      orderId: razorpay_order_id,
-    });
-    return;
-  }
-
-  // 3. Cross-verify order owner, amount, currency & capture status directly with Razorpay API
+  // 2. Load authoritative order from durable Firestore Admin store & verify with Razorpay API
   try {
+    const storedOrder = await getPaymentOrderRecord(adminApp, razorpay_order_id);
+    if (!storedOrder) {
+      res.status(404).json({ verified: false, error: 'Payment order not found in authoritative ledger.' });
+      return;
+    }
+    if (storedOrder.payerUid !== req.user!.uid) {
+      res.status(403).json({ verified: false, error: 'Payment order does not belong to the signed-in account.' });
+      return;
+    }
+
     const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
     const [orderResp, paymentResp] = await Promise.all([
       fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpay_order_id)}`, {
@@ -635,7 +863,6 @@ app.post('/api/payments/razorpay/verify', requireAuth, async (req: Authenticated
       id?: string;
       amount?: number;
       currency?: string;
-      notes?: { payerUid?: string; feeAccountId?: string; studentId?: string };
     };
     const paymentData = (await paymentResp.json()) as {
       id?: string;
@@ -645,50 +872,117 @@ app.post('/api/payments/razorpay/verify', requireAuth, async (req: Authenticated
       status?: string;
     };
 
-    const cachedOrder = pendingOrders.get(razorpay_order_id);
-    const expectedPayerUid = cachedOrder?.payerUid || orderData.notes?.payerUid;
-    if (expectedPayerUid && expectedPayerUid !== req.user!.uid) {
-      res.status(403).json({ verified: false, error: 'Payment order does not belong to the signed-in account.' });
-      return;
-    }
-
     if (
       paymentData.order_id !== razorpay_order_id ||
       paymentData.currency !== 'INR' ||
       orderData.currency !== 'INR' ||
       paymentData.amount !== orderData.amount ||
-      (cachedOrder && paymentData.amount !== cachedOrder.amountPaise) ||
-      !['captured', 'authorized'].includes(String(paymentData.status))
+      paymentData.amount !== storedOrder.amountPaise
     ) {
-      res.status(400).json({ verified: false, error: 'Payment amount, currency, or status mismatch.' });
+      res.status(400).json({ verified: false, error: 'Payment amount or currency mismatch.' });
       return;
     }
 
-    verifiedPaymentLedger.record(razorpay_payment_id);
+    // Strict settlement rule: ONLY `captured` credits the fee ledger. `authorized` stays pending!
+    if (paymentData.status === 'authorized') {
+      const pending = await recordPendingAuthorizedPaymentTx(adminApp, {
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        payerUid: req.user!.uid,
+        amountPaise: paymentData.amount,
+      });
+      res.json({
+        verified: false,
+        pendingCapture: true,
+        duplicate: pending.duplicate,
+        paymentId: razorpay_payment_id,
+        orderId: razorpay_order_id,
+        feeAccountId: pending.feeAccountId,
+        amountInr: paymentData.amount / 100,
+        currency: 'INR',
+        status: 'authorized',
+        receiptNumber: pending.receiptNumber,
+      });
+      return;
+    }
 
+    if (paymentData.status !== 'captured') {
+      res.status(400).json({
+        verified: false,
+        error: `Payment is in "${paymentData.status || 'unknown'}" status and cannot be credited.`,
+      });
+      return;
+    }
+
+    const settled = await recordCapturedPaymentTx(adminApp, {
+      orderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      amountPaise: paymentData.amount,
+      currency: 'INR',
+      payerUid: req.user!.uid,
+    });
+
+    logStructured('info', 'razorpay_verify_captured', {
+      orderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      duplicate: settled.duplicate,
+    });
     res.json({
       verified: true,
-      duplicate: false,
+      pendingCapture: false,
+      duplicate: settled.duplicate,
       paymentId: razorpay_payment_id,
       orderId: razorpay_order_id,
-      feeAccountId: cachedOrder?.feeAccountId || orderData.notes?.feeAccountId || null,
-      amountInr: (paymentData.amount || 0) / 100,
+      feeAccountId: settled.feeAccountId,
+      amountInr: settled.amountInr,
       currency: 'INR',
-      status: paymentData.status,
-      receiptNumber: cachedOrder?.receiptNumber || null,
+      status: 'captured',
+      receiptNumber: settled.receiptNumber,
     });
   } catch (err) {
-    console.error('[Razorpay Verify Error]', err instanceof Error ? err.message : 'unknown');
+    if (err instanceof DurableStoreUnavailableError) {
+      res.status(503).json({ verified: false, error: err.message });
+      return;
+    }
+    if (err instanceof PaymentLedgerError) {
+      res.status(err.statusCode).json({ verified: false, error: err.message });
+      return;
+    }
+    logStructured('error', 'razorpay_verify_error', {
+      reason: err instanceof Error ? err.message : 'unknown',
+    });
     res.status(502).json({ verified: false, error: 'Payment verification service temporarily unavailable.' });
   }
 });
 
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
+  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
+  const razorpayKeysConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+  const razorpayWebhookConfigured = Boolean(process.env.RAZORPAY_WEBHOOK_SECRET);
+  const storeStatus = await probeDurableStore(adminApp);
+  const configWarnings: string[] = [];
+  if (!geminiConfigured) configWarnings.push('GEMINI_API_KEY missing');
+  if (!razorpayKeysConfigured) configWarnings.push('Razorpay API keys missing');
+  if (!razorpayWebhookConfigured) configWarnings.push('RAZORPAY_WEBHOOK_SECRET missing');
+  if (!storeStatus.available) configWarnings.push('Firestore Admin durable store unavailable (online payments & server enquiry dedup fail closed)');
+
   res.json({
     status: 'ok',
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-    razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
+    geminiConfigured,
+    razorpayConfigured: razorpayKeysConfigured && razorpayWebhookConfigured && storeStatus.available,
+    razorpayKeysConfigured,
+    razorpayWebhookConfigured,
+    durablePaymentStoreConfigured: storeStatus.configured,
+    durablePaymentStoreAvailable: storeStatus.available,
+    configWarnings,
   });
+});
+
+// Safe global error handler (never leaks stack traces or secrets)
+app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  logStructured('error', 'unhandled_express_error', { reason: err?.message || 'unknown' });
+  if (res.headersSent) return;
+  res.status(500).json({ error: 'An unexpected server error occurred.' });
 });
 
 async function startServer() {

@@ -75,6 +75,38 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/parentStudentLinks/$(request.auth.uid + '_' + studentId));
     }
 
+    function isLinkedStudentOwner(studentId) {
+      return isSignedIn() && studentId is string && isValidId(studentId) && (
+        studentId == request.auth.uid || (
+          exists(/databases/$(database)/documents/studentAccountLinks/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/studentAccountLinks/$(request.auth.uid)).data.studentId == studentId
+        )
+      );
+    }
+
+    function isTeacherAssignedToClass(classId) {
+      return isApprovedTeacher() &&
+        isValidId(classId) &&
+        exists(/databases/$(database)/documents/classes/$(classId)) &&
+        get(/databases/$(database)/documents/classes/$(classId)).data.teacherId == request.auth.uid &&
+        get(/databases/$(database)/documents/classes/$(classId)).data.isActive == true &&
+        (!('isArchived' in get(/databases/$(database)/documents/classes/$(classId)).data) ||
+          get(/databases/$(database)/documents/classes/$(classId)).data.isArchived != true);
+    }
+
+    function isStudentEnrolledInClass(classId, studentId) {
+      return isValidId(classId) &&
+        isValidId(studentId) &&
+        exists(/databases/$(database)/documents/enrollments/$(classId + '_' + studentId)) &&
+        get(/databases/$(database)/documents/enrollments/$(classId + '_' + studentId)).data.status == 'active';
+    }
+
+    function hasClassAccess(classId) {
+      return isSignedIn() &&
+        isValidId(classId) &&
+        exists(/databases/$(database)/documents/classAccess/$(classId + '_' + request.auth.uid));
+    }
+
     function isNonEmptyStr(val, maxLen) {
       return val is string && val.size() > 0 && val.size() <= maxLen;
     }
@@ -180,7 +212,7 @@ service cloud.firestore {
           'enquiryCode', 'fullName', 'parentName', 'email', 'phone',
           'educationLevel', 'currentClass', 'subject',
           'preferredLanguage', 'learningMode', 'learningMethod',
-          'consentToContact', 'message', 'status', 'createdAt'
+          'consentToContact', 'consentRecordedAt', 'message', 'status', 'createdAt'
         ]) &&
         isOptStr(d, 'enquiryCode', 40) &&
         isNonEmptyStr(d.fullName, 120) && d.fullName.size() >= 2 &&
@@ -194,6 +226,7 @@ service cloud.firestore {
         (!('learningMode' in d) || d.learningMode in ['individual', 'group', 'undecided']) &&
         (!('learningMethod' in d) || d.learningMethod in ['offline', 'online', 'undecided']) &&
         (!('consentToContact' in d) || d.consentToContact is bool) &&
+        (!('consentRecordedAt' in d) || d.consentRecordedAt is timestamp) &&
         (d.message is string && d.message.size() <= 1200) &&
         d.status in ['new', 'contacted', 'follow_up', 'converted', 'closed'] &&
         d.createdAt is timestamp;
@@ -489,22 +522,32 @@ service cloud.firestore {
 
     function isValidFeeAccount(d) {
       return d.keys().hasAll(['studentId', 'studentName', 'courseTitle', 'academicYear', 'totalFee', 'paidAmount', 'dueAmount', 'status', 'updatedAt']) &&
-        d.keys().hasOnly(['studentId', 'studentName', 'courseTitle', 'academicYear', 'totalFee', 'paidAmount', 'dueAmount', 'nextDueDate', 'status', 'updatedAt']) &&
+        d.keys().hasOnly([
+          'studentId', 'studentName', 'courseTitle', 'academicYear',
+          'totalFee', 'paidAmount', 'waivedAmount', 'dueAmount',
+          'isFreeCourse', 'waiverReason', 'waivedBy', 'waivedAt',
+          'nextDueDate', 'status', 'updatedAt'
+        ]) &&
         isValidId(d.studentId) &&
         isNonEmptyStr(d.studentName, 120) &&
         isNonEmptyStr(d.courseTitle, 140) &&
         isNonEmptyStr(d.academicYear, 30) &&
         d.totalFee is number && d.totalFee >= 0 && d.totalFee <= 5000000 &&
         d.paidAmount is number && d.paidAmount >= 0 && d.paidAmount <= 5000000 &&
+        (!('waivedAmount' in d) || (d.waivedAmount is number && d.waivedAmount >= 0 && d.waivedAmount <= 5000000)) &&
         d.dueAmount is number && d.dueAmount >= 0 && d.dueAmount <= 5000000 &&
+        (!('isFreeCourse' in d) || d.isFreeCourse is bool) &&
+        isOptStr(d, 'waiverReason', 400) &&
+        isOptStr(d, 'waivedBy', 128) &&
+        (!('waivedAt' in d) || d.waivedAt is timestamp) &&
         isOptStr(d, 'nextDueDate', 20) &&
-        d.status in ['pending', 'partial', 'paid', 'overdue'] &&
+        d.status in ['pending', 'partial', 'paid', 'overdue', 'waived', 'free'] &&
         d.updatedAt is timestamp;
     }
 
     function isValidPayment(d) {
       return d.keys().hasAll(['feeAccountId', 'studentId', 'studentName', 'recordedBy', 'amount', 'method', 'referenceId', 'status', 'receiptNumber', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['feeAccountId', 'studentId', 'studentName', 'recordedBy', 'amount', 'method', 'referenceId', 'status', 'receiptNumber', 'notes', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['feeAccountId', 'studentId', 'studentName', 'recordedBy', 'amount', 'method', 'referenceId', 'orderId', 'status', 'receiptNumber', 'notes', 'createdAt', 'updatedAt']) &&
         isValidId(d.feeAccountId) &&
         isValidId(d.studentId) &&
         isNonEmptyStr(d.studentName, 120) &&
@@ -512,10 +555,30 @@ service cloud.firestore {
         d.amount is number && (d.amount > 0 || (d.amount == 0 && d.status == 'waived')) && d.amount <= 1000000 &&
         d.method in ['razorpay', 'upi', 'cash', 'bank_transfer', 'cheque'] &&
         isNonEmptyStr(d.referenceId, 140) &&
+        isOptStr(d, 'orderId', 128) &&
         d.status in ['pending_verification', 'verified', 'failed', 'rejected', 'refunded', 'waived'] &&
         isNonEmptyStr(d.receiptNumber, 60) &&
         isOptStr(d, 'notes', 400) &&
         d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidStudentAccountLink(d) {
+      return d.keys().hasAll(['accountUid', 'studentId', 'linkedBy', 'linkedAt']) &&
+        d.keys().hasOnly(['accountUid', 'studentId', 'linkedBy', 'linkedAt']) &&
+        isValidId(d.accountUid) &&
+        isValidId(d.studentId) &&
+        isValidId(d.linkedBy) &&
+        d.linkedAt is timestamp;
+    }
+
+    function isValidClassAccess(d) {
+      return d.keys().hasAll(['classId', 'uid', 'studentId', 'accessType', 'updatedAt']) &&
+        d.keys().hasOnly(['classId', 'uid', 'studentId', 'accessType', 'updatedAt']) &&
+        isValidId(d.classId) &&
+        isValidId(d.uid) &&
+        isValidId(d.studentId) &&
+        d.accessType in ['student', 'parent'] &&
         d.updatedAt is timestamp;
     }
 
@@ -677,7 +740,7 @@ service cloud.firestore {
       allow get: if isValidId(studentId) && (
         isAdmin() ||
         isLinkedParentOf(studentId) ||
-        (isSignedIn() && (existing().accountUid == request.auth.uid || existing().authUid == request.auth.uid))
+        isLinkedStudentOwner(studentId)
       );
       allow list: if isAdmin() ||
         isLinkedParentOf(studentId) ||
@@ -693,6 +756,49 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
       allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    // Strict 1:1 Auth-UID <-> Student ID mapping (one UID per student, one student per UID)
+    match /studentAccountLinks/{accountUid} {
+      allow get: if isValidId(accountUid) && (isAdmin() || isOwner(accountUid));
+      allow list: if isAdmin();
+      allow create: if isValidId(accountUid) && isAdmin() &&
+        isValidStudentAccountLink(incoming()) &&
+        incoming().accountUid == accountUid &&
+        incoming().linkedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(accountUid) && isAdmin();
+    }
+
+    // Per-class access grants (composite ID classId_uid) for least-privilege rules enforcement
+    match /classAccess/{accessId} {
+      allow get: if isValidId(accessId) && (isAdmin() || existing().uid == request.auth.uid);
+      allow list: if isAdmin() || existing().uid == request.auth.uid;
+      allow create: if isValidId(accessId) && isAdmin() &&
+        isValidClassAccess(incoming()) &&
+        accessId == (incoming().classId + '_' + incoming().uid) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(accessId) && isAdmin() &&
+        isValidClassAccess(incoming()) &&
+        incoming().classId == existing().classId &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(accessId) && isAdmin();
+    }
+
+    // Server-managed durable payment orders & webhook deduplication (deny all client writes)
+    match /paymentOrders/{orderId} {
+      allow get: if isValidId(orderId) && (isAdmin() || existing().payerUid == request.auth.uid);
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /webhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /enquiryDedup/{dedupId} {
+      allow read, write: if false;
     }
 
     // Public-facing approved teacher profiles (requires BOTH Head approval AND teacher consent; never stores private email or phone)
@@ -747,10 +853,18 @@ service cloud.firestore {
       allow delete: if isValidId(courseId) && isAdmin();
     }
 
-    // Class batches
+    // Class batches (scoped strictly to admin, assigned teacher, or explicitly enrolled student/parent via classAccess)
     match /classes/{classId} {
-      allow get: if isValidId(classId) && (isAdmin() || isApprovedTeacher() || isApprovedStudent() || isApprovedParent());
-      allow list: if isAdmin() || isApprovedTeacher() || isApprovedStudent() || isApprovedParent();
+      allow get: if isValidId(classId) && (
+        isAdmin() ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
+        hasClassAccess(classId) ||
+        isStudentEnrolledInClass(classId, request.auth.uid)
+      );
+      allow list: if isAdmin() ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
+        hasClassAccess(classId) ||
+        isStudentEnrolledInClass(classId, request.auth.uid);
       allow create: if isValidId(classId) && isAdmin() && isValidClass(incoming()) && incoming().createdAt == request.time;
       allow update: if isValidId(classId) && isAdmin() && isValidClass(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(classId) && isAdmin();
@@ -760,13 +874,13 @@ service cloud.firestore {
     match /enrollments/{enrollmentId} {
       allow get: if isValidId(enrollmentId) && (
         isAdmin() ||
-        existing().studentId == request.auth.uid ||
-        existing().teacherId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
         isLinkedParentOf(existing().studentId)
       );
       allow list: if isAdmin() ||
-        existing().studentId == request.auth.uid ||
-        existing().teacherId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
         isLinkedParentOf(existing().studentId);
       allow create: if isValidId(enrollmentId) && isAdmin() && isValidEnrollment(incoming()) &&
         enrollmentId == (incoming().classId + '_' + incoming().studentId) &&
@@ -780,8 +894,8 @@ service cloud.firestore {
 
     // Parent-Student links (composite ID parentId_studentId)
     match /parentStudentLinks/{linkId} {
-      allow get: if isValidId(linkId) && (isAdmin() || existing().parentId == request.auth.uid || existing().studentId == request.auth.uid);
-      allow list: if isAdmin() || existing().parentId == request.auth.uid || existing().studentId == request.auth.uid;
+      allow get: if isValidId(linkId) && (isAdmin() || existing().parentId == request.auth.uid || isLinkedStudentOwner(existing().studentId));
+      allow list: if isAdmin() || existing().parentId == request.auth.uid || isLinkedStudentOwner(existing().studentId);
       allow create: if isValidId(linkId) && isAdmin() && isValidParentStudentLink(incoming()) &&
         linkId == (incoming().parentId + '_' + incoming().studentId) &&
         incoming().createdAt == request.time;
@@ -792,57 +906,86 @@ service cloud.firestore {
       allow delete: if isValidId(linkId) && isAdmin();
     }
 
-    // Attendance records
+    // Attendance records (assigned teacher on active class + actively enrolled student only)
     match /attendance/{recordId} {
       allow get: if isValidId(recordId) && (
         isAdmin() ||
-        existing().studentId == request.auth.uid ||
-        existing().teacherId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
         isLinkedParentOf(existing().studentId)
       );
       allow list: if isAdmin() ||
-        existing().studentId == request.auth.uid ||
-        existing().teacherId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
         isLinkedParentOf(existing().studentId);
       allow create: if isValidId(recordId) && isValidAttendance(incoming()) &&
         incoming().createdAt == request.time &&
-        (isAdmin() || (isApprovedTeacher() && incoming().teacherId == request.auth.uid));
+        (isAdmin() || (
+          isTeacherAssignedToClass(incoming().classId) &&
+          incoming().teacherId == request.auth.uid &&
+          isStudentEnrolledInClass(incoming().classId, incoming().studentId)
+        ));
       allow update: if isValidId(recordId) && isValidAttendance(incoming()) &&
         incoming().studentId == existing().studentId &&
         incoming().classId == existing().classId &&
         incoming().createdAt == existing().createdAt &&
-        (isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes'])));
+        (isAdmin() || (
+          isTeacherAssignedToClass(existing().classId) &&
+          existing().teacherId == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes'])
+        ));
       allow delete: if isValidId(recordId) && isAdmin();
     }
 
-    // Assignments
+    // Assignments (restricted strictly to admin, assigned teacher, or classAccess/active enrollment)
     match /assignments/{assignmentId} {
-      allow get: if isValidId(assignmentId) && (isAdmin() || isApprovedTeacher() || isApprovedStudent() || isApprovedParent());
-      allow list: if isAdmin() || isApprovedTeacher() || isApprovedStudent() || isApprovedParent();
+      allow get: if isValidId(assignmentId) && (
+        isAdmin() ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
+        hasClassAccess(existing().classId) ||
+        isStudentEnrolledInClass(existing().classId, request.auth.uid)
+      );
+      allow list: if isAdmin() ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
+        hasClassAccess(existing().classId) ||
+        isStudentEnrolledInClass(existing().classId, request.auth.uid);
       allow create: if isValidId(assignmentId) && isValidAssignment(incoming()) &&
         incoming().createdAt == request.time &&
-        (isAdmin() || (isApprovedTeacher() && incoming().teacherId == request.auth.uid));
+        (isAdmin() || (
+          isTeacherAssignedToClass(incoming().classId) &&
+          incoming().teacherId == request.auth.uid
+        ));
       allow update: if isValidId(assignmentId) && isValidAssignment(incoming()) &&
         incoming().createdAt == existing().createdAt &&
-        (isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'dueDate', 'maxMarks'])));
-      allow delete: if isValidId(assignmentId) && (isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid));
+        (isAdmin() || (
+          isTeacherAssignedToClass(existing().classId) &&
+          existing().teacherId == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'dueDate', 'maxMarks'])
+        ));
+      allow delete: if isValidId(assignmentId) && (
+        isAdmin() ||
+        (isTeacherAssignedToClass(existing().classId) && existing().teacherId == request.auth.uid)
+      );
     }
 
-    // Assignment submissions
+    // Assignment submissions (enrolled student owns create; assigned teacher owns grading)
     match /submissions/{submissionId} {
       allow get: if isValidId(submissionId) && (
         isAdmin() ||
-        existing().studentId == request.auth.uid ||
-        existing().teacherId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
         isLinkedParentOf(existing().studentId)
       );
       allow list: if isAdmin() ||
-        existing().studentId == request.auth.uid ||
-        existing().teacherId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
         isLinkedParentOf(existing().studentId);
       allow create: if isValidId(submissionId) && isValidSubmission(incoming()) &&
         isApprovedStudent() &&
-        incoming().studentId == request.auth.uid &&
+        isLinkedStudentOwner(incoming().studentId) &&
+        isStudentEnrolledInClass(incoming().classId, incoming().studentId) &&
+        exists(/databases/$(database)/documents/assignments/$(incoming().assignmentId)) &&
+        get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.classId == incoming().classId &&
         incoming().status == 'submitted' &&
         !('marks' in incoming()) &&
         incoming().createdAt == request.time &&
@@ -850,60 +993,87 @@ service cloud.firestore {
       allow update: if isValidId(submissionId) && isValidSubmission(incoming()) &&
         incoming().assignmentId == existing().assignmentId &&
         incoming().studentId == existing().studentId &&
+        incoming().classId == existing().classId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          (isApprovedTeacher() && existing().teacherId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['marks', 'feedback', 'status', 'updatedAt'])) ||
-          (isApprovedStudent() && existing().studentId == request.auth.uid && existing().status != 'graded' && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'attachmentUrl', 'updatedAt']))
+          (isTeacherAssignedToClass(existing().classId) && existing().teacherId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['marks', 'feedback', 'status', 'updatedAt'])) ||
+          (isApprovedStudent() && isLinkedStudentOwner(existing().studentId) && existing().status != 'graded' && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'attachmentUrl', 'updatedAt']))
         );
       allow delete: if isValidId(submissionId) && isAdmin();
     }
 
-    // Marks & exam scores
+    // Marks & exam scores (assigned teacher on active class + actively enrolled student only)
     match /marks/{markId} {
       allow get: if isValidId(markId) && (
         isAdmin() ||
-        existing().studentId == request.auth.uid ||
-        existing().teacherId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
         isLinkedParentOf(existing().studentId)
       );
       allow list: if isAdmin() ||
-        existing().studentId == request.auth.uid ||
-        existing().teacherId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
         isLinkedParentOf(existing().studentId);
       allow create: if isValidId(markId) && isValidMark(incoming()) &&
         incoming().createdAt == request.time &&
-        (isAdmin() || (isApprovedTeacher() && incoming().teacherId == request.auth.uid));
+        (isAdmin() || (
+          isTeacherAssignedToClass(incoming().classId) &&
+          incoming().teacherId == request.auth.uid &&
+          isStudentEnrolledInClass(incoming().classId, incoming().studentId)
+        ));
       allow update: if isValidId(markId) && isValidMark(incoming()) &&
         incoming().studentId == existing().studentId &&
+        incoming().classId == existing().classId &&
         incoming().createdAt == existing().createdAt &&
-        (isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['marksObtained', 'maxMarks', 'grade', 'remarks'])));
+        (isAdmin() || (
+          isTeacherAssignedToClass(existing().classId) &&
+          existing().teacherId == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['marksObtained', 'maxMarks', 'grade', 'remarks'])
+        ));
       allow delete: if isValidId(markId) && isAdmin();
     }
 
-    // Study materials
+    // Study materials (restricted strictly to admin, assigned teacher, or classAccess/active enrollment)
     match /studyMaterials/{materialId} {
-      allow get: if isValidId(materialId) && (isAdmin() || isApprovedTeacher() || isApprovedStudent() || isApprovedParent());
-      allow list: if isAdmin() || isApprovedTeacher() || isApprovedStudent() || isApprovedParent();
+      allow get: if isValidId(materialId) && (
+        isAdmin() ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
+        hasClassAccess(existing().classId) ||
+        isStudentEnrolledInClass(existing().classId, request.auth.uid)
+      );
+      allow list: if isAdmin() ||
+        (isApprovedTeacher() && existing().teacherId == request.auth.uid) ||
+        hasClassAccess(existing().classId) ||
+        isStudentEnrolledInClass(existing().classId, request.auth.uid);
       allow create: if isValidId(materialId) && isValidMaterial(incoming()) &&
         incoming().createdAt == request.time &&
-        (isAdmin() || (isApprovedTeacher() && incoming().teacherId == request.auth.uid));
+        (isAdmin() || (
+          isTeacherAssignedToClass(incoming().classId) &&
+          incoming().teacherId == request.auth.uid
+        ));
       allow update: if isValidId(materialId) && isValidMaterial(incoming()) &&
         incoming().createdAt == existing().createdAt &&
-        (isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid));
-      allow delete: if isValidId(materialId) && (isAdmin() || (isApprovedTeacher() && existing().teacherId == request.auth.uid));
+        (isAdmin() || (
+          isTeacherAssignedToClass(existing().classId) &&
+          existing().teacherId == request.auth.uid
+        ));
+      allow delete: if isValidId(materialId) && (
+        isAdmin() ||
+        (isTeacherAssignedToClass(existing().classId) && existing().teacherId == request.auth.uid)
+      );
     }
 
     // Fee accounts
     match /feeAccounts/{accountId} {
       allow get: if isValidId(accountId) && (
         isAdmin() ||
-        existing().studentId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
         isLinkedParentOf(existing().studentId)
       );
       allow list: if isAdmin() ||
-        existing().studentId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
         isLinkedParentOf(existing().studentId);
       allow create: if isValidId(accountId) && isAdmin() && isValidFeeAccount(incoming()) && incoming().updatedAt == request.time;
       allow update: if isValidId(accountId) && isAdmin() && isValidFeeAccount(incoming()) &&
@@ -912,19 +1082,21 @@ service cloud.firestore {
       allow delete: if isValidId(accountId) && isAdmin();
     }
 
-    // Fee payments (students & parents may only submit pending_verification!)
+    // Fee payments (students & parents may only submit pending_verification for their own fee account!)
     match /payments/{paymentId} {
       allow get: if isValidId(paymentId) && (
         isAdmin() ||
-        existing().studentId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
         isLinkedParentOf(existing().studentId)
       );
       allow list: if isAdmin() ||
-        existing().studentId == request.auth.uid ||
+        isLinkedStudentOwner(existing().studentId) ||
         isLinkedParentOf(existing().studentId);
       allow create: if isValidId(paymentId) && isValidPayment(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/feeAccounts/$(incoming().feeAccountId)) &&
+        get(/databases/$(database)/documents/feeAccounts/$(incoming().feeAccountId)).data.studentId == incoming().studentId &&
         (
           isAdmin() ||
           (
@@ -932,8 +1104,9 @@ service cloud.firestore {
             isOfflinePaymentsEnabled() &&
             incoming().recordedBy == request.auth.uid &&
             incoming().status == 'pending_verification' &&
+            incoming().method in ['upi', 'cash', 'bank_transfer', 'cheque'] &&
             (
-              (isApprovedStudent() && incoming().studentId == request.auth.uid) ||
+              (isApprovedStudent() && isLinkedStudentOwner(incoming().studentId)) ||
               (isApprovedParent() && isLinkedParentOf(incoming().studentId))
             )
           )
@@ -959,13 +1132,17 @@ service cloud.firestore {
       allow delete: if isValidId(teacherId) && isAdmin();
     }
 
-    // Teaching sessions
+    // Teaching sessions (only assigned teacher on active non-archived class)
     match /teachingSessions/{sessionId} {
       allow get: if isValidId(sessionId) && (isAdmin() || existing().teacherId == request.auth.uid);
       allow list: if isAdmin() || existing().teacherId == request.auth.uid;
       allow create: if isValidId(sessionId) && isValidTeachingSession(incoming()) &&
         incoming().createdAt == request.time &&
-        (isAdmin() || (isApprovedTeacher() && incoming().teacherId == request.auth.uid && incoming().status == 'pending'));
+        (isAdmin() || (
+          isTeacherAssignedToClass(incoming().classId) &&
+          incoming().teacherId == request.auth.uid &&
+          incoming().status == 'pending'
+        ));
       allow update: if isValidId(sessionId) && isAdmin() && isValidTeachingSession(incoming()) &&
         incoming().teacherId == existing().teacherId &&
         incoming().createdAt == existing().createdAt;

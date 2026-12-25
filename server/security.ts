@@ -15,99 +15,23 @@ export interface AuthoritativeFeeAccount {
   courseTitle: string;
   totalFee: number;
   paidAmount: number;
+  waivedAmount?: number;
   dueAmount: number;
+  isFreeCourse?: boolean;
   status: string;
 }
 
-export function safeTimingEqualHex(expectedHex: string, receivedHex: string): boolean {
-  if (!expectedHex || !receivedHex) return false;
-  const expected = Buffer.from(expectedHex, 'utf8');
-  const received = Buffer.from(receivedHex, 'utf8');
-  if (expected.length !== received.length) return false;
-  return crypto.timingSafeEqual(expected, received);
-}
-
-export function computeRazorpayPaymentSignature(
-  orderId: string,
-  paymentId: string,
-  keySecret: string,
-): string {
-  return crypto
-    .createHmac('sha256', keySecret)
-    .update(`${orderId}|${paymentId}`)
-    .digest('hex');
-}
-
-export function verifyRazorpayPaymentSignature(
-  orderId: string,
-  paymentId: string,
-  signature: string,
-  keySecret: string,
-): boolean {
-  if (!orderId || !paymentId || !signature || !keySecret) return false;
-  const expected = computeRazorpayPaymentSignature(orderId, paymentId, keySecret);
-  return safeTimingEqualHex(expected, signature);
-}
-
-export function verifyRazorpayWebhookSignature(
-  rawBody: Buffer,
-  signature: string,
-  webhookSecret: string,
-): boolean {
-  if (!Buffer.isBuffer(rawBody) || rawBody.length === 0 || !signature || !webhookSecret) {
-    return false;
-  }
-  const expected = crypto
-    .createHmac('sha256', webhookSecret)
-    .update(rawBody)
-    .digest('hex');
-  return safeTimingEqualHex(expected, signature);
-}
-
-export function authorizeAiRole(
-  profile: TrustedProfileSnapshot | null,
-  isBootstrappedHead: boolean,
-  isAdminDoc: boolean,
-  emailVerified: boolean,
-): { allowed: boolean; effectiveRole: EffectivePortalRole | null; reason?: string } {
-  if (!emailVerified) {
+export function validatePaymentOwnership(
+  paymentStudentId: string,
+  feeAccountStudentId: string,
+): { valid: boolean; reason?: string } {
+  if (!paymentStudentId || !feeAccountStudentId || paymentStudentId !== feeAccountStudentId) {
     return {
-      allowed: false,
-      effectiveRole: null,
-      reason: 'Please verify your email address before accessing the AI assistant.',
+      valid: false,
+      reason: 'Payment student does not match fee account owner.',
     };
   }
-  if (isBootstrappedHead) {
-    return { allowed: true, effectiveRole: 'head' };
-  }
-  if (isAdminDoc) {
-    return { allowed: true, effectiveRole: 'admin' };
-  }
-  if (!profile) {
-    return {
-      allowed: false,
-      effectiveRole: null,
-      reason: 'Account profile not found. Complete registration and await approval.',
-    };
-  }
-  if (profile.status !== 'approved') {
-    return {
-      allowed: false,
-      effectiveRole: null,
-      reason: `Your account is currently ${profile.status}. Only approved accounts may use the AI assistant.`,
-    };
-  }
-  if (profile.role === 'head' || profile.role === 'admin') {
-    return { allowed: true, effectiveRole: profile.role };
-  }
-  if (profile.role === 'student' || profile.role === 'teacher') {
-    return { allowed: true, effectiveRole: profile.role };
-  }
-  return {
-    allowed: false,
-    effectiveRole: null,
-    reason: 'The AI assistant is available only to approved students, faculty mentors, and administrators.',
-  };
+  return { valid: true };
 }
 
 export function validateAuthoritativePayment(
@@ -115,8 +39,11 @@ export function validateAuthoritativePayment(
   payerUid: string,
   isAdmin: boolean,
   isLinkedParent: boolean,
+  linkedStudentId?: string | null,
 ): { allowed: boolean; amountInr: number; reason?: string } {
-  const isOwnerStudent = feeAccount.studentId === payerUid;
+  const isOwnerStudent =
+    feeAccount.studentId === payerUid ||
+    (Boolean(linkedStudentId) && feeAccount.studentId === linkedStudentId);
   if (!isOwnerStudent && !isAdmin && !isLinkedParent) {
     return {
       allowed: false,
@@ -125,7 +52,16 @@ export function validateAuthoritativePayment(
     };
   }
 
-  const computedDue = Math.max(0, Number(feeAccount.totalFee) - Number(feeAccount.paidAmount));
+  if (feeAccount.isFreeCourse && Number(feeAccount.totalFee) === 0) {
+    return {
+      allowed: false,
+      amountInr: 0,
+      reason: 'This course is designated as free. No payment is required.',
+    };
+  }
+
+  const waived = Math.max(0, Number(feeAccount.waivedAmount ?? 0) || 0);
+  const computedDue = Math.max(0, Math.round((Number(feeAccount.totalFee) - Number(feeAccount.paidAmount) - waived) * 100) / 100);
   const storedDue = Number(feeAccount.dueAmount);
   const authoritativeDue =
     Number.isFinite(storedDue) && storedDue > 0
@@ -217,6 +153,133 @@ export class SlidingWindowRateLimiter {
     this.buckets.set(key, recent);
     return true;
   }
+}
+
+export function safeTimingEqualHex(a: string, b: string): boolean {
+  if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return false;
+  if (a.length !== b.length || a.length % 2 !== 0) return false;
+  try {
+    const bufA = Buffer.from(a, 'hex');
+    const bufB = Buffer.from(b, 'hex');
+    if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  } catch {
+    return false;
+  }
+}
+
+export function computeRazorpayPaymentSignature(
+  orderId: string,
+  paymentId: string,
+  keySecret: string,
+): string {
+  return crypto
+    .createHmac('sha256', keySecret)
+    .update(`${orderId}|${paymentId}`)
+    .digest('hex');
+}
+
+export function verifyRazorpayPaymentSignature(
+  orderId: string,
+  paymentId: string,
+  signature: string,
+  keySecret: string,
+): boolean {
+  if (!orderId || !paymentId || !signature || !keySecret) return false;
+  const expected = computeRazorpayPaymentSignature(orderId, paymentId, keySecret);
+  return safeTimingEqualHex(expected, signature);
+}
+
+export function verifyRazorpayWebhookSignature(
+  rawBody: Buffer,
+  signature: string,
+  webhookSecret: string,
+): boolean {
+  if (!Buffer.isBuffer(rawBody) || rawBody.length === 0 || !signature || !webhookSecret) {
+    return false;
+  }
+  const expected = crypto
+    .createHmac('sha256', webhookSecret)
+    .update(rawBody)
+    .digest('hex');
+  return safeTimingEqualHex(expected, signature);
+}
+
+export function authorizeAiRole(
+  profile: TrustedProfileSnapshot | null,
+  isBootstrappedHead: boolean,
+  isAdminDoc: boolean,
+  emailVerified: boolean,
+): { allowed: boolean; effectiveRole?: EffectivePortalRole; reason?: string } {
+  if (!emailVerified) {
+    return {
+      allowed: false,
+      reason: 'Please verify your email address before using the AI assistant.',
+    };
+  }
+  if (isBootstrappedHead) {
+    return { allowed: true, effectiveRole: 'head' };
+  }
+  if (isAdminDoc) {
+    return { allowed: true, effectiveRole: 'admin' };
+  }
+  if (!profile) {
+    return {
+      allowed: false,
+      reason: 'Account profile not found. Please wait for approval.',
+    };
+  }
+  if (profile.status !== 'approved') {
+    return {
+      allowed: false,
+      reason: 'Your account must be approved by the Tuition Center Head before using the AI assistant.',
+    };
+  }
+  if (profile.role === 'student') {
+    return { allowed: true, effectiveRole: 'student' };
+  }
+  if (profile.role === 'teacher') {
+    return { allowed: true, effectiveRole: 'teacher' };
+  }
+  if (profile.role === 'head' || profile.role === 'admin') {
+    return { allowed: true, effectiveRole: profile.role };
+  }
+  return {
+    allowed: false,
+    reason: 'The AI assistant is restricted to approved students, teachers, and administrators.',
+  };
+}
+
+export function isPaymentTransitionAllowed(
+  fromStatus: string,
+  toStatus: string,
+): boolean {
+  const allowed: Record<string, string[]> = {
+    pending_verification: ['verified', 'failed', 'rejected', 'waived'],
+    authorized: ['verified', 'failed', 'rejected'],
+    verified: ['refunded'],
+    failed: [],
+    rejected: [],
+    refunded: [],
+    waived: [],
+  };
+  return Boolean(allowed[fromStatus]?.includes(toStatus));
+}
+
+export function normalizeEnquiryDedupKey(input: {
+  fullName: string;
+  phone: string;
+  educationLevel: string;
+  subject: string;
+}): string {
+  const normText = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+  const digits = input.phone.replace(/\D/g, '');
+  const payload = `${normText(input.fullName)}|${digits}|${normText(input.educationLevel)}|${normText(input.subject)}`;
+  return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 32);
+}
+
+export function hashClientKey(raw: string): string {
+  return crypto.createHash('sha256').update(raw || 'unknown').digest('hex').slice(0, 24);
 }
 
 // Helper to parse Firestore REST document fields safely without extra dependencies

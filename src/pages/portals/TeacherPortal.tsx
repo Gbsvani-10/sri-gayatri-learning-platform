@@ -95,6 +95,21 @@ export function TeacherPortal() {
     void loadData();
   }, [loadData]);
 
+  const reportError = (err: unknown, fallback: string) => {
+    const code = (err as { code?: string })?.code;
+    if (code === 'permission-denied') {
+      showToast('Permission denied. Confirm the class is active and you are the assigned teacher.');
+      return;
+    }
+    showToast(fallback);
+  };
+
+  const activeClasses = classes.filter((c) => c.isActive && !c.isArchived);
+  const activeClassIds = new Set(activeClasses.map((c) => c.id));
+  const activeEnrollments = enrollments.filter(
+    (e) => e.status === 'active' && activeClassIds.has(e.classId),
+  );
+
   const totalEarned = sessions.filter((s) => s.status === 'paid').reduce((sum, s) => sum + s.computedAmount, 0);
   const pendingComp = sessions.filter((s) => s.status !== 'paid').reduce((sum, s) => sum + s.computedAmount, 0);
   const ungradedCount = submissions.filter((s) => s.status === 'submitted').length;
@@ -114,43 +129,57 @@ export function TeacherPortal() {
   const handleMarkAttendance = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    const cls = classes.find((c) => c.id === attForm.classId);
-    const enr = enrollments.find((x) => x.studentId === attForm.studentId && x.classId === attForm.classId);
-    if (!cls || !enr) return;
-    await addDoc(collection(db, 'attendance'), {
-      classId: cls.id,
-      className: cls.name,
-      studentId: enr.studentId,
-      studentName: enr.studentName,
-      teacherId: user.uid,
-      date: attForm.date,
-      status: attForm.status,
-      ...(attForm.notes.trim() ? { notes: attForm.notes.trim() } : {}),
-      createdAt: serverTimestamp(),
-    });
-    setAttForm({ ...attForm, notes: '' });
-    showToast(`Recorded ${attForm.status} for ${enr.studentName}.`);
+    const cls = activeClasses.find((c) => c.id === attForm.classId);
+    const enr = activeEnrollments.find((x) => x.studentId === attForm.studentId && x.classId === attForm.classId);
+    if (!cls || !enr) {
+      showToast('Select an active class and an actively enrolled student.');
+      return;
+    }
+    try {
+      await addDoc(collection(db, 'attendance'), {
+        classId: cls.id,
+        className: cls.name,
+        studentId: enr.studentId,
+        studentName: enr.studentName,
+        teacherId: user.uid,
+        date: attForm.date,
+        status: attForm.status,
+        ...(attForm.notes.trim() ? { notes: attForm.notes.trim() } : {}),
+        createdAt: serverTimestamp(),
+      });
+      setAttForm({ ...attForm, notes: '' });
+      showToast(`Recorded ${attForm.status} for ${enr.studentName}.`);
+    } catch (err) {
+      reportError(err, 'Could not record attendance. Please try again.');
+    }
   };
 
   const handleCreateAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    const cls = classes.find((c) => c.id === asgForm.classId);
-    if (!cls) return;
-    await addDoc(collection(db, 'assignments'), {
-      classId: cls.id,
-      className: cls.name,
-      subject: cls.subject,
-      teacherId: user.uid,
-      title: asgForm.title.trim(),
-      description: asgForm.description.trim(),
-      dueDate: asgForm.dueDate,
-      maxMarks: Number(asgForm.maxMarks),
-      createdAt: serverTimestamp(),
-    });
-    setAsgForm({ classId: '', title: '', description: '', dueDate: '', maxMarks: 100 });
-    showToast('Assignment published to class.');
-    await loadData();
+    const cls = activeClasses.find((c) => c.id === asgForm.classId);
+    if (!cls) {
+      showToast('Select an active assigned class.');
+      return;
+    }
+    try {
+      await addDoc(collection(db, 'assignments'), {
+        classId: cls.id,
+        className: cls.name,
+        subject: cls.subject,
+        teacherId: user.uid,
+        title: asgForm.title.trim(),
+        description: asgForm.description.trim(),
+        dueDate: asgForm.dueDate,
+        maxMarks: Number(asgForm.maxMarks),
+        createdAt: serverTimestamp(),
+      });
+      setAsgForm({ classId: '', title: '', description: '', dueDate: '', maxMarks: 100 });
+      showToast('Assignment published to class.');
+      await loadData();
+    } catch (err) {
+      reportError(err, 'Could not publish assignment.');
+    }
   };
 
   const handleGradeSubmission = async (sub: SubmissionRecord) => {
@@ -158,87 +187,112 @@ export function TeacherPortal() {
     if (!draft) return;
     const marksNum = Number(draft.marks);
     if (!Number.isFinite(marksNum) || marksNum < 0) return;
-    await updateDoc(doc(db, 'submissions', sub.id), {
-      marks: marksNum,
-      feedback: draft.feedback.trim().slice(0, 600),
-      status: 'graded',
-      updatedAt: serverTimestamp(),
-    });
-    showToast(`Graded ${sub.studentName}'s submission.`);
-    await loadData();
+    try {
+      await updateDoc(doc(db, 'submissions', sub.id), {
+        marks: marksNum,
+        feedback: draft.feedback.trim().slice(0, 600),
+        status: 'graded',
+        updatedAt: serverTimestamp(),
+      });
+      showToast(`Graded ${sub.studentName}'s submission.`);
+      await loadData();
+    } catch (err) {
+      reportError(err, 'Could not grade submission.');
+    }
   };
 
   const handleAddMarks = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    const cls = classes.find((c) => c.id === markForm.classId);
-    const enr = enrollments.find((x) => x.studentId === markForm.studentId && x.classId === markForm.classId);
-    if (!cls || !enr) return;
+    const cls = activeClasses.find((c) => c.id === markForm.classId);
+    const enr = activeEnrollments.find((x) => x.studentId === markForm.studentId && x.classId === markForm.classId);
+    if (!cls || !enr) {
+      showToast('Select an active class and an actively enrolled student.');
+      return;
+    }
     const obtained = Number(markForm.marksObtained);
     const max = Number(markForm.maxMarks);
-    await addDoc(collection(db, 'marks'), {
-      classId: cls.id,
-      className: cls.name,
-      examTitle: markForm.examTitle.trim(),
-      subject: cls.subject,
-      studentId: enr.studentId,
-      studentName: enr.studentName,
-      teacherId: user.uid,
-      marksObtained: obtained,
-      maxMarks: max,
-      grade: computeGrade(obtained, max),
-      examDate: markForm.examDate,
-      ...(markForm.remarks.trim() ? { remarks: markForm.remarks.trim() } : {}),
-      createdAt: serverTimestamp(),
-    });
-    setMarkForm({ ...markForm, examTitle: '', marksObtained: '', remarks: '' });
-    showToast(`Saved marks for ${enr.studentName}.`);
+    try {
+      await addDoc(collection(db, 'marks'), {
+        classId: cls.id,
+        className: cls.name,
+        examTitle: markForm.examTitle.trim(),
+        subject: cls.subject,
+        studentId: enr.studentId,
+        studentName: enr.studentName,
+        teacherId: user.uid,
+        marksObtained: obtained,
+        maxMarks: max,
+        grade: computeGrade(obtained, max),
+        examDate: markForm.examDate,
+        ...(markForm.remarks.trim() ? { remarks: markForm.remarks.trim() } : {}),
+        createdAt: serverTimestamp(),
+      });
+      setMarkForm({ ...markForm, examTitle: '', marksObtained: '', remarks: '' });
+      showToast(`Saved marks for ${enr.studentName}.`);
+    } catch (err) {
+      reportError(err, 'Could not save examination marks.');
+    }
   };
 
   const handleShareMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    const cls = classes.find((c) => c.id === matForm.classId);
-    if (!cls) return;
-    await addDoc(collection(db, 'studyMaterials'), {
-      classId: cls.id,
-      className: cls.name,
-      subject: cls.subject,
-      teacherId: user.uid,
-      title: matForm.title.trim(),
-      description: matForm.description.trim(),
-      resourceUrl: matForm.resourceUrl.trim(),
-      fileType: matForm.fileType.trim(),
-      createdAt: serverTimestamp(),
-    });
-    setMatForm({ classId: '', title: '', description: '', resourceUrl: '', fileType: 'PDF / Notes' });
-    showToast('Study material shared.');
+    const cls = activeClasses.find((c) => c.id === matForm.classId);
+    if (!cls) {
+      showToast('Select an active assigned class.');
+      return;
+    }
+    try {
+      await addDoc(collection(db, 'studyMaterials'), {
+        classId: cls.id,
+        className: cls.name,
+        subject: cls.subject,
+        teacherId: user.uid,
+        title: matForm.title.trim(),
+        description: matForm.description.trim(),
+        resourceUrl: matForm.resourceUrl.trim(),
+        fileType: matForm.fileType.trim(),
+        createdAt: serverTimestamp(),
+      });
+      setMatForm({ classId: '', title: '', description: '', resourceUrl: '', fileType: 'PDF / Notes' });
+      showToast('Study material shared.');
+    } catch (err) {
+      reportError(err, 'Could not share study material.');
+    }
   };
 
   const handleLogSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    const cls = classes.find((c) => c.id === sessForm.classId);
-    if (!cls) return;
+    const cls = activeClasses.find((c) => c.id === sessForm.classId);
+    if (!cls) {
+      showToast('Select an active assigned class.');
+      return;
+    }
     const duration = Number(sessForm.durationHours);
     const rate = rateCard?.rateAmount ?? 0;
     const computed = rateCard?.rateType === 'per_hour' ? rate * duration : rate;
-    await addDoc(collection(db, 'teachingSessions'), {
-      teacherId: user.uid,
-      teacherName: profile?.displayName || 'Teacher',
-      classId: cls.id,
-      className: cls.name,
-      date: sessForm.date,
-      durationHours: duration,
-      rateApplied: rate,
-      computedAmount: Math.round(computed),
-      status: 'pending',
-      ...(sessForm.notes.trim() ? { notes: sessForm.notes.trim() } : {}),
-      createdAt: serverTimestamp(),
-    });
-    setSessForm({ ...sessForm, notes: '' });
-    showToast('Teaching session submitted for compensation review.');
-    await loadData();
+    try {
+      await addDoc(collection(db, 'teachingSessions'), {
+        teacherId: user.uid,
+        teacherName: profile?.displayName || 'Teacher',
+        classId: cls.id,
+        className: cls.name,
+        date: sessForm.date,
+        durationHours: duration,
+        rateApplied: rate,
+        computedAmount: Math.round(computed),
+        status: 'pending',
+        ...(sessForm.notes.trim() ? { notes: sessForm.notes.trim() } : {}),
+        createdAt: serverTimestamp(),
+      });
+      setSessForm({ ...sessForm, notes: '' });
+      showToast('Teaching session submitted for compensation review.');
+      await loadData();
+    } catch (err) {
+      reportError(err, 'Could not log teaching session.');
+    }
   };
 
   return (
@@ -262,12 +316,12 @@ export function TeacherPortal() {
           {activeTab === 'overview' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
               <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <p className="text-xs text-slate-500">Assigned Classes</p>
-                <p className="mt-2 font-mono text-2xl font-semibold text-[#0B1F3A] tabular-nums">{classes.length}</p>
+                <p className="text-xs text-slate-500">Assigned Active Classes</p>
+                <p className="mt-2 font-mono text-2xl font-semibold text-[#0B1F3A] tabular-nums">{activeClasses.length}</p>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <p className="text-xs text-slate-500">Enrolled Students</p>
-                <p className="mt-2 font-mono text-2xl font-semibold text-[#0B1F3A] tabular-nums">{enrollments.length}</p>
+                <p className="text-xs text-slate-500">Active Enrollments</p>
+                <p className="mt-2 font-mono text-2xl font-semibold text-[#0B1F3A] tabular-nums">{activeEnrollments.length}</p>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-5">
                 <p className="text-xs text-slate-500">Pending Reviews</p>
@@ -284,13 +338,13 @@ export function TeacherPortal() {
 
           {activeTab === 'classes' && (
             <div className="space-y-4">
-              {classes.length === 0 ? (
+              {activeClasses.length === 0 ? (
                 <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
-                  No classes have been assigned to your account by the Head yet.
+                  No active classes have been assigned to your account by the Head yet.
                 </div>
               ) : (
-                classes.map((cls) => {
-                  const roster = enrollments.filter((e) => e.classId === cls.id);
+                activeClasses.map((cls) => {
+                  const roster = activeEnrollments.filter((e) => e.classId === cls.id);
                   return (
                     <div key={cls.id} className="bg-white border border-slate-200 rounded-xl p-6">
                       <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">{cls.name}</h2>
@@ -298,10 +352,10 @@ export function TeacherPortal() {
                         {LEVEL_LABELS[cls.level]} · {cls.subject} · {cls.mode} · {cls.scheduleText}
                       </p>
                       <p className="text-xs font-medium text-slate-700 mt-4 mb-2">
-                        Students ({roster.length})
+                        Active Students ({roster.length})
                       </p>
                       <p className="text-sm text-slate-600">
-                        {roster.map((r) => r.studentName).join(', ') || 'No students enrolled yet.'}
+                        {roster.map((r) => r.studentName).join(', ') || 'No students actively enrolled yet.'}
                       </p>
                     </div>
                   );
@@ -314,12 +368,12 @@ export function TeacherPortal() {
             <form onSubmit={(e) => void handleMarkAttendance(e)} className="bg-white border border-slate-200 rounded-xl p-6 max-w-xl space-y-4">
               <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Mark Daily Attendance</h2>
               <select required value={attForm.classId} onChange={(e) => setAttForm({ ...attForm, classId: e.target.value, studentId: '' })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2.5 bg-white">
-                <option value="">Select Class</option>
-                {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                <option value="">Select Active Class</option>
+                {activeClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
               <select required value={attForm.studentId} onChange={(e) => setAttForm({ ...attForm, studentId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2.5 bg-white">
                 <option value="">Select Student</option>
-                {enrollments.filter((e) => e.classId === attForm.classId).map((s) => (
+                {activeEnrollments.filter((e) => e.classId === attForm.classId).map((s) => (
                   <option key={s.studentId} value={s.studentId}>{s.studentName}</option>
                 ))}
               </select>
@@ -343,8 +397,8 @@ export function TeacherPortal() {
                 <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Create Assignment ({assignments.length} active)</h2>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <select required value={asgForm.classId} onChange={(e) => setAsgForm({ ...asgForm, classId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                    <option value="">Select Class</option>
-                    {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    <option value="">Select Active Class</option>
+                    {activeClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
                   <input required placeholder="Assignment Title" value={asgForm.title} onChange={(e) => setAsgForm({ ...asgForm, title: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
                   <input type="date" required value={asgForm.dueDate} onChange={(e) => setAsgForm({ ...asgForm, dueDate: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
@@ -382,12 +436,12 @@ export function TeacherPortal() {
             <form onSubmit={(e) => void handleAddMarks(e)} className="bg-white border border-slate-200 rounded-xl p-6 max-w-xl space-y-4">
               <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Enter Examination Marks</h2>
               <select required value={markForm.classId} onChange={(e) => setMarkForm({ ...markForm, classId: e.target.value, studentId: '' })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2.5 bg-white">
-                <option value="">Select Class</option>
-                {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                <option value="">Select Active Class</option>
+                {activeClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
               <select required value={markForm.studentId} onChange={(e) => setMarkForm({ ...markForm, studentId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2.5 bg-white">
                 <option value="">Select Student</option>
-                {enrollments.filter((e) => e.classId === markForm.classId).map((s) => (
+                {activeEnrollments.filter((e) => e.classId === markForm.classId).map((s) => (
                   <option key={s.studentId} value={s.studentId}>{s.studentName}</option>
                 ))}
               </select>
@@ -406,8 +460,8 @@ export function TeacherPortal() {
             <form onSubmit={(e) => void handleShareMaterial(e)} className="bg-white border border-slate-200 rounded-xl p-6 max-w-xl space-y-4">
               <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Share Study Material</h2>
               <select required value={matForm.classId} onChange={(e) => setMatForm({ ...matForm, classId: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2.5 bg-white">
-                <option value="">Select Class</option>
-                {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                <option value="">Select Active Class</option>
+                {activeClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
               <input required placeholder="Material Title" value={matForm.title} onChange={(e) => setMatForm({ ...matForm, title: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
               <input required type="url" placeholder="https:// link to PDF or study notes" value={matForm.resourceUrl} onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
@@ -429,8 +483,8 @@ export function TeacherPortal() {
 
               <form onSubmit={(e) => void handleLogSession(e)} className="bg-white border border-slate-200 rounded-xl p-6 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
                 <select required value={sessForm.classId} onChange={(e) => setSessForm({ ...sessForm, classId: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                  <option value="">Select Class</option>
-                  {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  <option value="">Select Active Class</option>
+                  {activeClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
                 <input type="date" required value={sessForm.date} onChange={(e) => setSessForm({ ...sessForm, date: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
                 <input type="number" step="0.5" min="0.5" max="12" value={sessForm.durationHours} onChange={(e) => setSessForm({ ...sessForm, durationHours: Number(e.target.value) })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
@@ -476,10 +530,12 @@ export function TeacherPortal() {
                   phone: profileForm.phone.trim(),
                   bio: profileForm.bio.trim(),
                   updatedAt: serverTimestamp(),
-                }).then(() => {
-                  void refreshProfile();
-                  showToast('Profile saved.');
-                });
+                })
+                  .then(() => {
+                    void refreshProfile();
+                    showToast('Profile saved.');
+                  })
+                  .catch((err) => reportError(err, 'Could not update profile.'));
               }}
               className="bg-white border border-slate-200 rounded-xl p-6 max-w-lg space-y-4"
             >

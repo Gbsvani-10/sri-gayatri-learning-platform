@@ -62,6 +62,7 @@
         "learningMode": { "type": "string", "enum": ["individual", "group", "undecided"] },
         "learningMethod": { "type": "string", "enum": ["offline", "online", "undecided"] },
         "consentToContact": { "type": "boolean" },
+        "consentRecordedAt": { "type": "string", "format": "date-time" },
         "message": { "type": "string", "maxLength": 1200 },
         "status": { "type": "string", "enum": ["new", "contacted", "follow_up", "converted", "closed"] },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -366,9 +367,14 @@
         "academicYear": { "type": "string", "maxLength": 30 },
         "totalFee": { "type": "number" },
         "paidAmount": { "type": "number" },
+        "waivedAmount": { "type": "number" },
         "dueAmount": { "type": "number" },
+        "isFreeCourse": { "type": "boolean" },
+        "waiverReason": { "type": "string", "maxLength": 400 },
+        "waivedBy": { "type": "string", "maxLength": 128 },
+        "waivedAt": { "type": "string", "format": "date-time" },
         "nextDueDate": { "type": "string", "maxLength": 20 },
-        "status": { "type": "string", "enum": ["pending", "partial", "paid", "overdue"] },
+        "status": { "type": "string", "enum": ["pending", "partial", "paid", "overdue", "waived", "free"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["studentId", "studentName", "courseTitle", "academicYear", "totalFee", "paidAmount", "dueAmount", "status", "updatedAt"]
@@ -385,6 +391,7 @@
         "amount": { "type": "number" },
         "method": { "type": "string", "enum": ["razorpay", "upi", "cash", "bank_transfer", "cheque"] },
         "referenceId": { "type": "string", "maxLength": 140 },
+        "orderId": { "type": "string", "maxLength": 128 },
         "status": { "type": "string", "enum": ["pending_verification", "verified", "failed", "rejected", "refunded", "waived"] },
         "receiptNumber": { "type": "string", "maxLength": 60 },
         "notes": { "type": "string", "maxLength": 400 },
@@ -392,6 +399,59 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["feeAccountId", "studentId", "studentName", "recordedBy", "amount", "method", "referenceId", "status", "receiptNumber", "createdAt", "updatedAt"]
+    },
+    "StudentAccountLink": {
+      "title": "StudentAccountLink",
+      "description": "Strict 1:1 Auth-UID to canonical Student ID binding managed by Head/Admin.",
+      "type": "object",
+      "properties": {
+        "accountUid": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "linkedBy": { "type": "string", "maxLength": 128 },
+        "linkedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountUid", "studentId", "linkedBy", "linkedAt"]
+    },
+    "ClassAccess": {
+      "title": "ClassAccess",
+      "description": "Per-class read grant keyed by classId_uid for least-privilege rules enforcement.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "accessType": { "type": "string", "enum": ["student", "parent"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "uid", "studentId", "accessType", "updatedAt"]
+    },
+    "PaymentOrder": {
+      "title": "PaymentOrder",
+      "description": "Server-managed durable Razorpay order record.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "feeAccountId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "payerUid": { "type": "string", "maxLength": 128 },
+        "amountPaise": { "type": "number" },
+        "amountInr": { "type": "number" },
+        "currency": { "type": "string" },
+        "receiptNumber": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["created", "authorized", "captured", "failed", "refunded"] }
+      },
+      "required": ["orderId", "feeAccountId", "studentId", "payerUid", "amountPaise", "amountInr", "currency", "receiptNumber", "status"]
+    },
+    "WebhookEvent": {
+      "title": "WebhookEvent",
+      "description": "Server-only webhook idempotency ledger.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 160 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "outcome": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["eventId", "eventType", "outcome"]
     },
     "TeacherRate": {
       "title": "TeacherRate",
@@ -490,6 +550,11 @@
     "/admissionApplications/{applicationId}": { "schema": { "$ref": "#/entities/AdmissionApplication" }, "description": "Admission applications accepted only when admissions are open." },
     "/waitingList/{entryId}": { "schema": { "$ref": "#/entities/WaitingListEntry" }, "description": "Waiting list entries accepted only when enabled by the Head." },
     "/studentRecords/{studentId}": { "schema": { "$ref": "#/entities/StudentRecord" }, "description": "Offline and online student records decoupled from Firebase Auth." },
+    "/studentAccountLinks/{accountUid}": { "schema": { "$ref": "#/entities/StudentAccountLink" }, "description": "Strict 1:1 Auth-UID to Student ID bindings." },
+    "/classAccess/{accessId}": { "schema": { "$ref": "#/entities/ClassAccess" }, "description": "Per-class read access grants keyed by classId_uid." },
+    "/paymentOrders/{orderId}": { "schema": { "$ref": "#/entities/PaymentOrder" }, "description": "Server-managed durable Razorpay payment orders." },
+    "/webhookEvents/{eventId}": { "schema": { "$ref": "#/entities/WebhookEvent" }, "description": "Server-only durable webhook idempotency records." },
+    "/enquiryDedup/{dedupId}": { "schema": { "$ref": "#/entities/WebhookEvent" }, "description": "Server-only enquiry deduplication timestamps." },
     "/teacherProfilesPublic/{teacherId}": { "schema": { "$ref": "#/entities/PublicTeacherProfile" }, "description": "Approved public faculty biographies without private contact information." },
     "/profiles/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private user profiles with role and approval workflow." },
     "/courses/{courseId}": { "schema": { "$ref": "#/entities/Course" }, "description": "Public course catalog across all six education levels (Kindergarten through Postgraduate)." },
