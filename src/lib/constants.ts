@@ -110,16 +110,17 @@ export const DEFAULT_CENTRE_SETTINGS: CentreSettings = {
   onlinePaymentsEnabled: false,
   intakeCapacityTotal: 0,
   enrolledCount: 0,
+  waitingListCount: 0,
   levelCapacities: { ...EMPTY_LEVEL_COUNTS },
   levelEnrolledCounts: { ...EMPTY_LEVEL_COUNTS },
-  statusLabel: 'Currently Closed · Admissions Not Active',
+  statusLabel: 'Currently Closed',
   statusMessage:
-    'Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh (approximately 1995–2012). Classes and admissions are not currently running, and reopening has not yet been decided. You may register your interest to receive an official update if operations resume.',
+    'Classes and admissions are not currently active. Reopening has not yet been decided. You can register your interest to receive an update if the centre reopens. (Historically operated in Visweswarayapuram, Andhra Pradesh, approx. 1995–2012.)',
   academicYear: 'Enquiry Only',
-  phone: 'Shared upon enquiry',
-  email: 'Available via online enquiry form',
-  address: 'Historically operated in Visweswarayapuram, Andhra Pradesh (not currently active)',
-  hours: 'Currently closed · Online interest registration open',
+  phone: 'Not published while closed (use enquiry form)',
+  email: 'Not published while closed (use enquiry form)',
+  address: 'Historically operated in Visweswarayapuram, Andhra Pradesh (currently closed)',
+  hours: 'Currently closed · Online interest registration available',
 };
 
 export const EDUCATION_LEVEL_ORDER: EducationLevel[] = [

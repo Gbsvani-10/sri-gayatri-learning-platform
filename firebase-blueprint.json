@@ -28,15 +28,19 @@
         "onlinePaymentsEnabled": { "type": "boolean" },
         "intakeCapacityTotal": { "type": "number" },
         "enrolledCount": { "type": "number" },
+        "waitingListCount": { "type": "number" },
         "levelCapacities": { "type": "object" },
         "levelEnrolledCounts": { "type": "object" },
+        "courseEnrolledCounts": { "type": "object" },
         "statusLabel": { "type": "string", "maxLength": 120 },
         "statusMessage": { "type": "string", "maxLength": 500 },
         "academicYear": { "type": "string", "maxLength": 30 },
-        "phone": { "type": "string", "maxLength": 40 },
+        "phone": { "type": "string", "maxLength": 60 },
         "email": { "type": "string", "maxLength": 180 },
         "address": { "type": "string", "maxLength": 260 },
         "hours": { "type": "string", "maxLength": 160 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 180 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["admissionsOpen", "classesRunning", "statusLabel", "statusMessage", "academicYear", "phone", "email", "address", "hours", "updatedAt"]
@@ -59,7 +63,7 @@
         "learningMethod": { "type": "string", "enum": ["offline", "online", "undecided"] },
         "consentToContact": { "type": "boolean" },
         "message": { "type": "string", "maxLength": 1200 },
-        "status": { "type": "string", "enum": ["new", "contacted", "closed"] },
+        "status": { "type": "string", "enum": ["new", "contacted", "follow_up", "converted", "closed"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["fullName", "phone", "educationLevel", "subject", "message", "status", "createdAt"]
@@ -136,6 +140,7 @@
         "phone": { "type": "string", "maxLength": 30 },
         "hasAuthAccount": { "type": "boolean" },
         "authUid": { "type": "string", "maxLength": 128 },
+        "accountUid": { "type": "string", "maxLength": 128 },
         "status": { "type": "string", "enum": ["active", "inactive", "graduated", "withdrawn"] },
         "enrollmentSource": { "type": "string", "enum": ["manual", "application", "portal"] },
         "notes": { "type": "string", "maxLength": 600 },
@@ -158,6 +163,9 @@
         "educationLevels": { "type": "array" },
         "methodology": { "type": "string", "maxLength": 600 },
         "isPublic": { "type": "boolean" },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "publicationConsent": { "type": "boolean" },
+        "verifiedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["teacherId", "displayName", "qualifications", "experience", "subjects", "educationLevels", "methodology", "isPublic", "updatedAt"]
@@ -377,7 +385,7 @@
         "amount": { "type": "number" },
         "method": { "type": "string", "enum": ["razorpay", "upi", "cash", "bank_transfer", "cheque"] },
         "referenceId": { "type": "string", "maxLength": 140 },
-        "status": { "type": "string", "enum": ["pending_verification", "verified", "failed", "rejected", "refunded"] },
+        "status": { "type": "string", "enum": ["pending_verification", "verified", "failed", "rejected", "refunded", "waived"] },
         "receiptNumber": { "type": "string", "maxLength": 60 },
         "notes": { "type": "string", "maxLength": 400 },
         "createdAt": { "type": "string", "format": "date-time" },

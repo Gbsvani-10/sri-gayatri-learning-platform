@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   doc,
+  getDoc,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -10,6 +11,7 @@ import { Download, Check, X, MessageSquare, UserPlus } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import {
   buildCsvDocument,
+  canEnrollApplicationStatus,
   checkCapacityAllowsEnrollment,
   computeAvailableSeats,
   generateOfflineStudentId,
@@ -46,6 +48,8 @@ interface Props {
   applications: AdmissionApplicationRecord[];
   waitingList: WaitingListRecord[];
   classes: ClassBatch[];
+  actorUid?: string;
+  actorEmail?: string;
   onRefresh: () => Promise<void>;
   onSettingsSaved: () => Promise<void>;
   onToast: (msg: string) => void;
@@ -58,6 +62,8 @@ export function HeadAdmissionsTab({
   applications,
   waitingList,
   classes,
+  actorUid,
+  actorEmail,
   onRefresh,
   onSettingsSaved,
   onToast,
@@ -77,6 +83,20 @@ export function HeadAdmissionsTab({
 
   const [selectedBatchByApp, setSelectedBatchByApp] = useState<Record<string, string>>({});
   const [reviewNotesByApp, setReviewNotesByApp] = useState<Record<string, string>>({});
+  const [confirmAppAction, setConfirmAppAction] = useState<{
+    app: AdmissionApplicationRecord;
+    kind: 'enroll' | 'reject';
+  } | null>(null);
+
+  useEffect(() => {
+    setAdmissionStatus(resolveAdmissionStatus(settings));
+    setInterestEnabled(settings.interestRegistrationEnabled !== false);
+    setWaitlistEnabled(Boolean(settings.waitingListEnabled));
+    setOfflinePayEnabled(Boolean(settings.offlinePaymentsEnabled));
+    setOnlinePayEnabled(Boolean(settings.onlinePaymentsEnabled));
+    setTotalCapacity(settings.intakeCapacityTotal ?? 0);
+    setLevelCapacities(normalizeLevelMap(settings.levelCapacities));
+  }, [settings]);
 
   const pendingApps = applications.filter((a) => a.status === 'pending');
   const approvedApps = applications.filter((a) => a.status === 'approved');
@@ -98,12 +118,13 @@ export function HeadAdmissionsTab({
         admissionStatus === 'open'
           ? 'Admissions Open'
           : admissionStatus === 'full'
-            ? 'Intake Full · Waiting List'
-            : settings.statusLabel || DEFAULT_CENTRE_SETTINGS.statusLabel;
+            ? 'Intake Full'
+            : 'Currently Closed';
 
-      await setDoc(doc(db, 'settings', 'public'), {
-        ...DEFAULT_CENTRE_SETTINGS,
-        ...settings,
+      const settingsRef = doc(db, 'settings', 'public');
+      const existingSnap = await getDoc(settingsRef);
+
+      const controlPatch = {
         admissionStatus,
         admissionsOpen: admissionStatus === 'open',
         interestRegistrationEnabled: interestEnabled,
@@ -111,13 +132,33 @@ export function HeadAdmissionsTab({
         offlinePaymentsEnabled: offlinePayEnabled,
         onlinePaymentsEnabled: onlinePayEnabled,
         intakeCapacityTotal: Math.max(0, Number(totalCapacity) || 0),
-        enrolledCount: Math.max(0, Number(settings.enrolledCount ?? 0) || 0),
         levelCapacities: normalizeLevelMap(levelCapacities),
-        levelEnrolledCounts: levelEnrolled,
         statusLabel: nextStatusLabel,
+        ...(actorUid ? { updatedBy: actorUid } : {}),
+        ...(actorEmail ? { updatedByEmail: actorEmail } : {}),
         updatedAt: serverTimestamp(),
-      });
-      await logAction('admission_controls_updated', 'settings', 'public', `status=${admissionStatus}, cap=${totalCapacity}`);
+      };
+
+      if (existingSnap.exists()) {
+        // Targeted update preserves concurrent transactional counters (enrolledCount, levelEnrolledCounts, etc.)
+        await updateDoc(settingsRef, controlPatch);
+      } else {
+        await setDoc(settingsRef, {
+          ...DEFAULT_CENTRE_SETTINGS,
+          ...controlPatch,
+          enrolledCount: 0,
+          waitingListCount: activeWaitlist.length,
+          levelEnrolledCounts: normalizeLevelMap(settings.levelEnrolledCounts),
+          courseEnrolledCounts: settings.courseEnrolledCounts || {},
+        });
+      }
+
+      await logAction(
+        'admission_controls_updated',
+        'settings',
+        'public',
+        `status=${admissionStatus}, cap=${totalCapacity}, waitlist=${waitlistEnabled}, offlinePay=${offlinePayEnabled}, onlinePay=${onlinePayEnabled}`,
+      );
       await onSettingsSaved();
       onToast('Admission & payment controls saved.');
     } catch (err) {
@@ -132,24 +173,33 @@ export function HeadAdmissionsTab({
     app: AdmissionApplicationRecord,
     status: 'approved' | 'rejected' | 'more_info_requested',
   ) => {
+    if (app.status === 'enrolled') {
+      onToast('Enrolled applications cannot be reverted from here.');
+      return;
+    }
     const notes = (reviewNotesByApp[app.id] || '').trim();
-    await updateDoc(doc(db, 'admissionApplications', app.id), {
-      status,
-      ...(notes ? { reviewNotes: notes.slice(0, 600) } : {}),
-      updatedAt: serverTimestamp(),
-    });
-    await logAction(`application_${status}`, 'admissionApplications', app.id, `${app.applicationCode} -> ${status}`);
-    onToast(`Application ${app.applicationCode} marked ${status.replace(/_/g, ' ')}.`);
-    await onRefresh();
+    try {
+      await updateDoc(doc(db, 'admissionApplications', app.id), {
+        status,
+        ...(notes ? { reviewNotes: notes.slice(0, 600) } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      await logAction(`application_${status}`, 'admissionApplications', app.id, `${app.applicationCode} -> ${status}`);
+      onToast(`Application ${app.applicationCode} marked ${status.replace(/_/g, ' ')}.`);
+      setConfirmAppAction(null);
+      await onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not update application status.');
+    }
   };
 
   const handleAtomicEnroll = async (app: AdmissionApplicationRecord) => {
-    const chosenBatchId = selectedBatchByApp[app.id] || app.assignedBatchId || '';
-    if (app.status === 'enrolled') {
-      onToast('This application is already enrolled.');
+    if (!canEnrollApplicationStatus(app.status)) {
+      onToast('Only explicitly approved applications can be enrolled.');
       return;
     }
 
+    const chosenBatchId = selectedBatchByApp[app.id] || app.assignedBatchId || '';
     const newStudentId = generateOfflineStudentId();
     const settingsRef = doc(db, 'settings', 'public');
     const appRef = doc(db, 'admissionApplications', app.id);
@@ -166,13 +216,17 @@ export function HeadAdmissionsTab({
 
         if (!appSnap.exists()) throw new Error('Application no longer exists.');
         const latestApp = appSnap.data() as AdmissionApplicationRecord;
-        if (latestApp.status === 'enrolled') throw new Error('Application is already enrolled.');
+        // Strict server-verified state check inside transaction prevents bypassing approval
+        if (!canEnrollApplicationStatus(latestApp.status)) {
+          throw new Error(`Cannot enroll application in "${latestApp.status}" state. Approve the application first.`);
+        }
 
         const latestSettings = (settingsSnap.exists() ? settingsSnap.data() : DEFAULT_CENTRE_SETTINGS) as CentreSettings;
         const currTotalEnrolled = Math.max(0, Number(latestSettings.enrolledCount ?? 0) || 0);
         const currTotalCap = Math.max(0, Number(latestSettings.intakeCapacityTotal ?? 0) || 0);
         const currLevelCaps = normalizeLevelMap(latestSettings.levelCapacities);
         const currLevelEnrolled = normalizeLevelMap(latestSettings.levelEnrolledCounts);
+        const currCourseCounts: Record<string, number> = { ...(latestSettings.courseEnrolledCounts || {}) };
 
         const batchData = batchSnap && batchSnap.exists() ? (batchSnap.data() as ClassBatch) : null;
         if (batchRef && (!batchData || batchData.isArchived)) {
@@ -242,11 +296,19 @@ export function HeadAdmissionsTab({
         };
         const autoFull = currTotalCap > 0 && nextTotalEnrolled >= currTotalCap;
 
+        const nextCourseCounts = { ...currCourseCounts };
+        if (batchData?.courseId) {
+          nextCourseCounts[batchData.courseId] = Math.max(0, Number(nextCourseCounts[batchData.courseId] ?? 0)) + 1;
+        }
+
         if (settingsSnap.exists()) {
           tx.update(settingsRef, {
             enrolledCount: nextTotalEnrolled,
             levelEnrolledCounts: nextLevelEnrolled,
-            ...(autoFull ? { admissionStatus: 'full', admissionsOpen: false } : {}),
+            courseEnrolledCounts: nextCourseCounts,
+            ...(autoFull ? { admissionStatus: 'full', admissionsOpen: false, statusLabel: 'Intake Full' } : {}),
+            ...(actorUid ? { updatedBy: actorUid } : {}),
+            ...(actorEmail ? { updatedByEmail: actorEmail } : {}),
             updatedAt: serverTimestamp(),
           });
         }
@@ -262,6 +324,7 @@ export function HeadAdmissionsTab({
 
       await logAction('application_enrolled', 'admissionApplications', app.id, `${app.applicationCode} -> ${newStudentId}`);
       onToast(`Enrolled ${app.studentName} (${newStudentId}).`);
+      setConfirmAppAction(null);
       await Promise.all([onRefresh(), onSettingsSaved()]);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Enrollment failed.');
@@ -269,10 +332,36 @@ export function HeadAdmissionsTab({
   };
 
   const handleWaitlistStatus = async (entry: WaitingListRecord, status: WaitingListRecord['status']) => {
-    await updateDoc(doc(db, 'waitingList', entry.id), { status, updatedAt: serverTimestamp() });
-    await logAction('waitlist_updated', 'waitingList', entry.id, `${entry.waitlistCode} -> ${status}`);
-    onToast(`Waiting list entry marked ${status}.`);
-    await onRefresh();
+    const wlRef = doc(db, 'waitingList', entry.id);
+    const settingsRef = doc(db, 'settings', 'public');
+    try {
+      await runTransaction(db, async (tx) => {
+        const [wlSnap, settingsSnap] = await Promise.all([tx.get(wlRef), tx.get(settingsRef)]);
+        if (!wlSnap.exists()) throw new Error('Waiting list entry not found.');
+        const prevStatus = (wlSnap.data() as WaitingListRecord).status;
+        tx.update(wlRef, { status, updatedAt: serverTimestamp() });
+        if (settingsSnap.exists()) {
+          const currCount = Math.max(0, Number((settingsSnap.data() as CentreSettings).waitingListCount ?? activeWaitlist.length));
+          const delta =
+            prevStatus === 'waiting' && status !== 'waiting'
+              ? -1
+              : prevStatus !== 'waiting' && status === 'waiting'
+                ? 1
+                : 0;
+          if (delta !== 0) {
+            tx.update(settingsRef, {
+              waitingListCount: Math.max(0, currCount + delta),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      });
+      await logAction('waitlist_updated', 'waitingList', entry.id, `${entry.waitlistCode} -> ${status}`);
+      onToast(`Waiting list entry marked ${status}.`);
+      await Promise.all([onRefresh(), onSettingsSaved()]);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not update waiting list entry.');
+    }
   };
 
   const exportEnquiriesCsv = () => {
@@ -504,18 +593,57 @@ export function HeadAdmissionsTab({
                         </option>
                       ))}
                     </select>
-                    <button type="button" onClick={() => void handleUpdateAppStatus(app, 'approved')} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-700 text-white rounded cursor-pointer">
-                      <Check className="w-3 h-3" /> Approve
-                    </button>
+                    {app.status !== 'approved' && (
+                      <button type="button" onClick={() => void handleUpdateAppStatus(app, 'approved')} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-700 text-white rounded cursor-pointer">
+                        <Check className="w-3 h-3" /> Approve
+                      </button>
+                    )}
                     <button type="button" onClick={() => void handleUpdateAppStatus(app, 'more_info_requested')} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-slate-300 text-slate-700 rounded cursor-pointer">
                       <MessageSquare className="w-3 h-3" /> Request Info
                     </button>
-                    <button type="button" onClick={() => void handleUpdateAppStatus(app, 'rejected')} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-red-600 text-white rounded cursor-pointer">
-                      <X className="w-3 h-3" /> Reject
-                    </button>
-                    <button type="button" onClick={() => void handleAtomicEnroll(app)} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-[#0B1F3A] text-white rounded cursor-pointer">
-                      <UserPlus className="w-3 h-3" /> Enroll (Atomic)
-                    </button>
+                    {app.status !== 'rejected' && (
+                      <button type="button" onClick={() => setConfirmAppAction({ app, kind: 'reject' })} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-red-600 text-white rounded cursor-pointer">
+                        <X className="w-3 h-3" /> Reject
+                      </button>
+                    )}
+                    {canEnrollApplicationStatus(app.status) ? (
+                      <button type="button" onClick={() => setConfirmAppAction({ app, kind: 'enroll' })} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-[#0B1F3A] text-white rounded cursor-pointer">
+                        <UserPlus className="w-3 h-3" /> Enroll (Approved)
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-500 px-2 py-1 bg-slate-50 border border-slate-200 rounded">
+                        Approve before enrolling
+                      </span>
+                    )}
+                  </div>
+                )}
+                {confirmAppAction && confirmAppAction.app.id === app.id && (
+                  <div className="mt-2 p-3 bg-amber-50 border border-amber-200 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs text-[#0B1F3A]">
+                    <span>
+                      {confirmAppAction.kind === 'enroll'
+                        ? `Confirm enrolling ${app.studentName} (${app.applicationCode}) and incrementing intake counters atomically?`
+                        : `Confirm rejecting application ${app.applicationCode} for ${app.studentName}?`}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          confirmAppAction.kind === 'enroll'
+                            ? void handleAtomicEnroll(app)
+                            : void handleUpdateAppStatus(app, 'rejected')
+                        }
+                        className="px-3 py-1 font-medium bg-[#0B1F3A] text-white rounded cursor-pointer"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAppAction(null)}
+                        className="px-3 py-1 border border-slate-300 bg-white rounded cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

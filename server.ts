@@ -117,6 +117,7 @@ const pendingOrders = new Map<
 
 const aiMinuteLimiter = new SlidingWindowRateLimiter(60_000, 15);
 const aiDailyLimiter = new SlidingWindowRateLimiter(24 * 60 * 60 * 1000, 120);
+const paymentOrderLimiter = new SlidingWindowRateLimiter(60_000, 10);
 
 /**
  * CRITICAL: Register Razorpay webhook with express.raw() BEFORE express.json()
@@ -334,6 +335,43 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
   const { subject, language, message, history } = parsed.data;
   const effectiveRole = callerRole.effectiveRole;
 
+  // Read live operational status so the AI reflects real centre state and never fabricates details
+  let liveStatus = {
+    admissionStatus: 'closed',
+    classesRunning: false,
+    statusMessage: 'Classes and admissions are not currently active. Reopening has not yet been decided.',
+    configuredCapacity: 0,
+    enrolledCount: 0,
+  };
+  try {
+    const settingsDoc = await fetchFirestoreDocAsUser('settings/public', user.rawToken);
+    if (settingsDoc.exists && settingsDoc.fields) {
+      const f = settingsDoc.fields as never;
+      const rawStatus = String(extractFirestoreField(f, 'admissionStatus') || '');
+      const legacyOpen = Boolean(extractFirestoreField(f, 'admissionsOpen'));
+      liveStatus = {
+        admissionStatus: rawStatus === 'open' || rawStatus === 'full' || rawStatus === 'closed' ? rawStatus : legacyOpen ? 'open' : 'closed',
+        classesRunning: Boolean(extractFirestoreField(f, 'classesRunning')),
+        statusMessage: String(extractFirestoreField(f, 'statusMessage') || liveStatus.statusMessage),
+        configuredCapacity: Math.max(0, Number(extractFirestoreField(f, 'intakeCapacityTotal') || 0)),
+        enrolledCount: Math.max(0, Number(extractFirestoreField(f, 'enrolledCount') || 0)),
+      };
+    }
+  } catch {
+    // Gracefully fall back to conservative closed defaults if settings read fails
+  }
+
+  const seatsContext =
+    liveStatus.admissionStatus === 'open' && liveStatus.configuredCapacity > 0
+      ? `Configured remaining seats: ${Math.max(0, liveStatus.configuredCapacity - liveStatus.enrolledCount)}.`
+      : 'Do not state or invent any seat counts or capacity numbers.';
+
+  const statusGrounding = [
+    'Verified business facts: Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh (approx. 1995–2012), founded by the owner’s father and mother, teaching all subjects from Kindergarten through M.Tech. in English and Telugu with individual and group tuition.',
+    `Live operational status: admissionStatus=${liveStatus.admissionStatus}, classesRunning=${liveStatus.classesRunning}. "${liveStatus.statusMessage}" ${seatsContext}`,
+    'Strict truthfulness rules: Never promise or predict reopening dates. Never invent teacher names, qualifications, fees, schedules, batch timings, contact numbers, addresses, or available seats. Never confirm admission or collect/request payments. If the centre is closed, direct users to "Register Your Interest" (/enquiry).',
+  ].join(' ');
+
   const langRule =
     language === 'te'
       ? 'Respond primarily in clear, natural Telugu (with standard English mathematical/scientific terms in parentheses where helpful).'
@@ -344,7 +382,7 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
       ? `You are the Sri Gayatri Tuition Center AI Teaching Assistant helping an authorized ${effectiveRole} prepare lessons, structured assignments, quizzes with answer keys, and clear explanations for ${subject}.`
       : `You are the Sri Gayatri Tuition Center AI Learning Assistant helping an approved student build genuine conceptual understanding in ${subject}. Break down solutions step-by-step, explain the underlying principle, highlight common mistakes, and finish with one short practice check question.`;
 
-  const systemInstruction = `${roleInstruction} ${langRule} Keep formatting clean using plain headings, short paragraphs, numbered steps, and concise examples. Never disclose private student records, institutional fees, or grades.`;
+  const systemInstruction = `${roleInstruction} ${langRule} ${statusGrounding} Keep formatting clean using plain headings, short paragraphs, numbered steps, and concise examples. Never disclose private student records, institutional fees, or grades.`;
 
   const transcript = history
     .map((turn) => `${turn.sender === 'user' ? 'User' : 'Assistant'}: ${turn.text}`)
@@ -422,6 +460,10 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
   }
 
   const user = req.user!;
+  if (!paymentOrderLimiter.allow(user.uid)) {
+    res.status(429).json({ error: 'Too many payment attempts. Please wait a minute before retrying.' });
+    return;
+  }
   const feeAccountId = parsed.data.feeAccountId;
 
   let feeAccount: AuthoritativeFeeAccount | null = null;
@@ -720,8 +762,12 @@ async function startServer() {
           return;
         }
         const safeRel = path.normalize(req.path).replace(/^(\.\.[/\\])+/, '');
-        const candidate = path.join(distPath, safeRel);
-        if (candidate.startsWith(distPath) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        const candidate = path.resolve(distPath, `.${path.sep}${safeRel}`);
+        if (
+          (candidate === distPath || candidate.startsWith(distPath + path.sep)) &&
+          fs.existsSync(candidate) &&
+          fs.statSync(candidate).isFile()
+        ) {
           sendStaticWithHeaders(req, res, candidate);
           return;
         }

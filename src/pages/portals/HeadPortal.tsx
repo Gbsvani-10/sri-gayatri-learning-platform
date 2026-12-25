@@ -41,7 +41,13 @@ import { HeadStudentRecordsTab } from '../../components/head/HeadStudentRecordsT
 import { HeadPublicTeachersTab } from '../../components/head/HeadPublicTeachersTab';
 import { useAuth } from '../../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { checkCapacityAllowsEnrollment, resolveAdmissionStatus } from '../../lib/admissions';
+import {
+  buildCsvDocument,
+  checkCapacityAllowsEnrollment,
+  getAdmissionBadgeMeta,
+  normalizeLevelMap,
+  resolveAdmissionStatus,
+} from '../../lib/admissions';
 import {
   CATALOG_FALLBACK_COURSES,
   DEFAULT_CENTRE_SETTINGS,
@@ -124,6 +130,9 @@ export function HeadPortal() {
   const [feeForm, setFeeForm] = useState({ studentId: '', courseTitle: '', totalFee: 0, nextDueDate: '' });
   const [rateForm, setRateForm] = useState({ teacherId: '', rateType: 'per_class' as 'per_class' | 'per_hour', rateAmount: 0 });
   const [adminForm, setAdminForm] = useState({ uid: '', email: '', displayName: '', title: 'Academic Coordinator' });
+  const [enquirySearch, setEnquirySearch] = useState('');
+  const [enquiryFilter, setEnquiryFilter] = useState<'all' | EnquiryRecord['status']>('all');
+  const [confirmWithdrawId, setConfirmWithdrawId] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -289,11 +298,35 @@ export function HeadPortal() {
     }
   };
 
-  const handleEnquiryStatus = async (enq: EnquiryRecord, status: 'new' | 'contacted' | 'closed') => {
+  const handleEnquiryStatus = async (enq: EnquiryRecord, status: EnquiryRecord['status']) => {
     await updateDoc(doc(db, 'enquiries', enq.id), { status });
     await logAction('enquiry_updated', 'enquiries', enq.id, `Marked enquiry from ${enq.fullName} as ${status}`);
-    showToast(`Marked enquiry as ${status}.`);
+    showToast(`Marked enquiry as ${status.replace('_', ' ')}.`);
     await loadAll();
+  };
+
+  const handleExportEnquiriesCsv = (rowsToExport: EnquiryRecord[]) => {
+    const csv = buildCsvDocument(
+      ['Enquiry Code', 'Name', 'Parent', 'Phone', 'Email', 'Level', 'Subject', 'Status', 'Message'],
+      rowsToExport.map((e) => [
+        e.enquiryCode || e.id,
+        e.fullName,
+        e.parentName || '',
+        e.phone,
+        e.email || '',
+        LEVEL_LABELS[e.educationLevel] || e.educationLevel,
+        e.subject,
+        e.status,
+        e.message,
+      ]),
+    );
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sri-gayatri-enquiries-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleSeedCatalogCourses = async () => {
@@ -412,18 +445,31 @@ export function HeadPortal() {
     const id = `${cls.id}_${stu.id}`;
     const classRef = doc(db, 'classes', cls.id);
     const enrRef = doc(db, 'enrollments', id);
+    const settingsRef = doc(db, 'settings', 'public');
     try {
       await runTransaction(db, async (tx) => {
-        const [classSnap, existingEnr] = await Promise.all([tx.get(classRef), tx.get(enrRef)]);
+        const [classSnap, existingEnr, settingsSnap] = await Promise.all([
+          tx.get(classRef),
+          tx.get(enrRef),
+          tx.get(settingsRef),
+        ]);
         if (!classSnap.exists()) throw new Error('Class batch not found.');
         const cData = classSnap.data() as ClassBatch;
         if (cData.isArchived) throw new Error('Cannot enroll into an archived batch.');
         if (existingEnr.exists()) throw new Error('Student is already enrolled in this batch.');
+        const sData = settingsSnap.exists() ? (settingsSnap.data() as CentreSettings) : undefined;
+        const levelCounts = normalizeLevelMap(sData?.levelEnrolledCounts);
+        const levelCaps = normalizeLevelMap(sData?.levelCapacities);
+        const courseCounts: Record<string, number> = { ...(sData?.courseEnrolledCounts ?? {}) };
         const capCheck = checkCapacityAllowsEnrollment({
+          totalCapacity: Math.max(0, Number(sData?.intakeCapacityTotal ?? 0)),
+          totalEnrolled: Math.max(0, Number(sData?.enrolledCount ?? 0)),
+          levelCapacity: levelCaps[cData.level],
+          levelEnrolled: levelCounts[cData.level],
           batchCapacity: Math.max(0, Number(cData.maxStudents ?? 0)),
           batchEnrolled: Math.max(0, Number(cData.enrolledCount ?? 0)),
         });
-        if (!capCheck.allowed) throw new Error(capCheck.reason || 'Batch is full.');
+        if (!capCheck.allowed) throw new Error(capCheck.reason || 'Capacity limit reached.');
         tx.set(enrRef, {
           classId: cls.id,
           className: cData.name,
@@ -435,6 +481,23 @@ export function HeadPortal() {
           createdAt: serverTimestamp(),
         });
         tx.update(classRef, { enrolledCount: Math.max(0, Number(cData.enrolledCount ?? 0)) + 1 });
+        if (settingsSnap.exists() && sData) {
+          const nextTotal = Math.max(0, Number(sData.enrolledCount ?? 0)) + 1;
+          levelCounts[cData.level] = Math.max(0, levelCounts[cData.level]) + 1;
+          if (cData.courseId) {
+            courseCounts[cData.courseId] = Math.max(0, Number(courseCounts[cData.courseId] ?? 0)) + 1;
+          }
+          const totalCap = Math.max(0, Number(sData.intakeCapacityTotal ?? 0));
+          tx.update(settingsRef, {
+            enrolledCount: nextTotal,
+            levelEnrolledCounts: levelCounts,
+            courseEnrolledCounts: courseCounts,
+            ...(totalCap > 0 && nextTotal >= totalCap
+              ? { admissionStatus: 'full', admissionsOpen: false, statusLabel: 'Intake Full' }
+              : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
       await logAction('student_enrolled', 'enrollments', id, `${stu.name} enrolled in ${cls.name}`);
       setEnrollForm({ classId: '', studentId: '' });
@@ -442,6 +505,48 @@ export function HeadPortal() {
       await loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Enrollment failed.');
+    }
+  };
+
+  const handleWithdrawEnrollment = async (enr: EnrollmentRecord, cls: ClassBatch) => {
+    const classRef = doc(db, 'classes', cls.id);
+    const enrRef = doc(db, 'enrollments', enr.id);
+    const settingsRef = doc(db, 'settings', 'public');
+    try {
+      await runTransaction(db, async (tx) => {
+        const [classSnap, enrSnap, settingsSnap] = await Promise.all([
+          tx.get(classRef),
+          tx.get(enrRef),
+          tx.get(settingsRef),
+        ]);
+        if (!enrSnap.exists()) throw new Error('Enrollment record not found.');
+        tx.delete(enrRef);
+        if (classSnap.exists()) {
+          const cData = classSnap.data() as ClassBatch;
+          tx.update(classRef, { enrolledCount: Math.max(0, Number(cData.enrolledCount ?? 1) - 1) });
+        }
+        if (settingsSnap.exists()) {
+          const sData = settingsSnap.data() as CentreSettings;
+          const levelCounts = normalizeLevelMap(sData.levelEnrolledCounts);
+          levelCounts[cls.level] = Math.max(0, levelCounts[cls.level] - 1);
+          const courseCounts: Record<string, number> = { ...(sData.courseEnrolledCounts ?? {}) };
+          if (cls.courseId) {
+            courseCounts[cls.courseId] = Math.max(0, Number(courseCounts[cls.courseId] ?? 1) - 1);
+          }
+          tx.update(settingsRef, {
+            enrolledCount: Math.max(0, Number(sData.enrolledCount ?? 1) - 1),
+            levelEnrolledCounts: levelCounts,
+            courseEnrolledCounts: courseCounts,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+      setConfirmWithdrawId(null);
+      await logAction('student_withdrawn', 'enrollments', enr.id, `${enr.studentName} withdrawn from ${cls.name}`);
+      showToast(`Withdrew ${enr.studentName} from ${cls.name}.`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Withdrawal failed.');
     }
   };
 
@@ -454,13 +559,15 @@ export function HeadPortal() {
     const toRef = doc(db, 'classes', toClassId);
     const oldEnrRef = doc(db, 'enrollments', `${fromClassId}_${studentId}`);
     const newEnrRef = doc(db, 'enrollments', `${toClassId}_${studentId}`);
+    const settingsRef = doc(db, 'settings', 'public');
     try {
       await runTransaction(db, async (tx) => {
-        const [fromSnap, toSnap, oldEnrSnap, newEnrSnap] = await Promise.all([
+        const [fromSnap, toSnap, oldEnrSnap, newEnrSnap, settingsSnap] = await Promise.all([
           tx.get(fromRef),
           tx.get(toRef),
           tx.get(oldEnrRef),
           tx.get(newEnrRef),
+          tx.get(settingsRef),
         ]);
         if (!fromSnap.exists() || !toSnap.exists()) throw new Error('Source or target batch not found.');
         if (!oldEnrSnap.exists()) throw new Error('Student is not currently enrolled in the source batch.');
@@ -486,6 +593,24 @@ export function HeadPortal() {
         });
         tx.update(fromRef, { enrolledCount: Math.max(0, Number(fromData.enrolledCount ?? 1) - 1) });
         tx.update(toRef, { enrolledCount: Math.max(0, Number(toData.enrolledCount ?? 0)) + 1 });
+        if (settingsSnap.exists() && (fromData.level !== toData.level || fromData.courseId !== toData.courseId)) {
+          const sData = settingsSnap.data() as CentreSettings;
+          const levelCounts = normalizeLevelMap(sData.levelEnrolledCounts);
+          const courseCounts: Record<string, number> = { ...(sData.courseEnrolledCounts ?? {}) };
+          if (fromData.level !== toData.level) {
+            levelCounts[fromData.level] = Math.max(0, levelCounts[fromData.level] - 1);
+            levelCounts[toData.level] = Math.max(0, levelCounts[toData.level]) + 1;
+          }
+          if (fromData.courseId !== toData.courseId) {
+            if (fromData.courseId) courseCounts[fromData.courseId] = Math.max(0, Number(courseCounts[fromData.courseId] ?? 1) - 1);
+            if (toData.courseId) courseCounts[toData.courseId] = Math.max(0, Number(courseCounts[toData.courseId] ?? 0)) + 1;
+          }
+          tx.update(settingsRef, {
+            levelEnrolledCounts: levelCounts,
+            courseEnrolledCounts: courseCounts,
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
       await logAction('student_transferred', 'enrollments', `${toClassId}_${studentId}`, `${fromClassId} -> ${toClassId}`);
       setTransferForm({ studentId: '', fromClassId: '', toClassId: '' });
@@ -540,38 +665,74 @@ export function HeadPortal() {
 
   const handleVerifyPayment = async (
     payment: FeePaymentRecord,
-    action: 'verified' | 'rejected' | 'failed' | 'refunded',
+    action: 'verified' | 'rejected' | 'failed' | 'refunded' | 'waived',
   ) => {
-    await updateDoc(doc(db, 'payments', payment.id), {
-      status: action,
-      updatedAt: serverTimestamp(),
-    });
+    const payRef = doc(db, 'payments', payment.id);
+    const feeRef = payment.feeAccountId ? doc(db, 'feeAccounts', payment.feeAccountId) : null;
+    try {
+      await runTransaction(db, async (tx) => {
+        const paySnap = await tx.get(payRef);
+        if (!paySnap.exists()) throw new Error('Payment record not found.');
+        const currentPay = paySnap.data() as FeePaymentRecord;
+        if (action === 'verified' && currentPay.status !== 'pending_verification') {
+          throw new Error('Only pending payments can be verified (prevents double-crediting).');
+        }
+        if (action === 'waived' && currentPay.status !== 'pending_verification') {
+          throw new Error('Only pending payments can be marked waived.');
+        }
+        if (action === 'refunded' && currentPay.status !== 'verified') {
+          throw new Error('Only verified payments can be refunded.');
+        }
 
-    if (action === 'verified') {
-      const account = feeAccounts.find((a) => a.id === payment.feeAccountId);
-      if (account) {
-        const newPaid = account.paidAmount + payment.amount;
-        const newDue = Math.max(0, account.totalFee - newPaid);
-        await updateDoc(doc(db, 'feeAccounts', account.id), {
-          paidAmount: newPaid,
-          dueAmount: newDue,
-          status: newDue === 0 ? 'paid' : 'partial',
+        const feeSnap = feeRef ? await tx.get(feeRef) : null;
+
+        tx.update(payRef, {
+          status: action,
+          ...(action === 'waived' ? { amount: 0 } : {}),
           updatedAt: serverTimestamp(),
         });
-      }
-      await addDoc(collection(db, 'notifications'), {
-        recipientId: payment.studentId,
-        title: 'Fee payment verified',
-        message: `Receipt ${payment.receiptNumber} for ${formatINR(payment.amount)} has been verified.`,
-        category: 'fee',
-        isRead: false,
-        createdAt: serverTimestamp(),
-      });
-    }
 
-    await logAction(`payment_${action}`, 'payments', payment.id, `${payment.receiptNumber} · ${formatINR(payment.amount)}`);
-    showToast(`Payment marked ${action}.`);
-    await loadAll();
+        if (feeRef && feeSnap?.exists()) {
+          const account = feeSnap.data() as FeeAccountRecord;
+          if (action === 'verified') {
+            const newPaid = Math.max(0, Number(account.paidAmount ?? 0)) + Math.max(0, Number(currentPay.amount ?? 0));
+            const newDue = Math.max(0, Number(account.totalFee ?? 0) - newPaid);
+            tx.update(feeRef, {
+              paidAmount: newPaid,
+              dueAmount: newDue,
+              status: newDue === 0 ? 'paid' : 'partial',
+              updatedAt: serverTimestamp(),
+            });
+          } else if (action === 'refunded') {
+            const newPaid = Math.max(0, Number(account.paidAmount ?? 0) - Math.max(0, Number(currentPay.amount ?? 0)));
+            const newDue = Math.max(0, Number(account.totalFee ?? 0) - newPaid);
+            tx.update(feeRef, {
+              paidAmount: newPaid,
+              dueAmount: newDue,
+              status: newPaid === 0 ? 'pending' : newDue === 0 ? 'paid' : 'partial',
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      });
+
+      if (action === 'verified') {
+        await addDoc(collection(db, 'notifications'), {
+          recipientId: payment.studentId,
+          title: 'Fee payment verified',
+          message: `Receipt ${payment.receiptNumber} for ${formatINR(payment.amount)} has been verified.`,
+          category: 'fee',
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      await logAction(`payment_${action}`, 'payments', payment.id, `${payment.receiptNumber} · ${formatINR(action === 'waived' ? 0 : payment.amount)}`);
+      showToast(`Payment marked ${action}.`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update payment status.');
+    }
   };
 
   const handleSaveRate = async (e: React.FormEvent) => {
@@ -618,13 +779,27 @@ export function HeadPortal() {
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const resolved = resolveAdmissionStatus(settingsForm);
-    await setDoc(doc(db, 'settings', 'public'), {
-      ...DEFAULT_CENTRE_SETTINGS,
-      ...settingsForm,
+    const settingsRef = doc(db, 'settings', 'public');
+    const patch = {
       admissionStatus: resolved,
       admissionsOpen: resolved === 'open',
+      classesRunning: Boolean(settingsForm.classesRunning),
+      statusLabel: settingsForm.statusLabel.trim() || getAdmissionBadgeMeta(resolved, Boolean(settingsForm.waitingListEnabled)).label,
+      statusMessage: settingsForm.statusMessage.trim(),
+      academicYear: settingsForm.academicYear.trim() || DEFAULT_CENTRE_SETTINGS.academicYear,
+      phone: settingsForm.phone.trim(),
+      email: settingsForm.email.trim(),
+      address: settingsForm.address.trim(),
+      hours: settingsForm.hours.trim(),
+      ...(user?.uid ? { updatedBy: user.uid } : {}),
+      ...(user?.email ? { updatedByEmail: user.email } : {}),
       updatedAt: serverTimestamp(),
-    });
+    };
+    try {
+      await updateDoc(settingsRef, patch);
+    } catch {
+      await setDoc(settingsRef, { ...DEFAULT_CENTRE_SETTINGS, ...settingsForm, ...patch });
+    }
     await refreshSettings();
     await logAction('settings_updated', 'settings', 'public', `admissionStatus=${resolved}`);
     showToast('Centre operational status saved.');
@@ -645,7 +820,7 @@ export function HeadPortal() {
       onSelectTab={setActiveTab}
       headerAction={
         <span className="text-xs text-slate-500 hidden sm:inline">
-          {settings.admissionsOpen ? 'Admissions Open' : 'Admissions Closed'} · {settings.academicYear}
+          {getAdmissionBadgeMeta(resolveAdmissionStatus(settings), Boolean(settings.waitingListEnabled)).label} · {settings.academicYear}
         </span>
       }
     >
@@ -721,6 +896,8 @@ export function HeadPortal() {
               applications={applications}
               waitingList={waitingList}
               classes={classes}
+              actorUid={user?.uid}
+              actorEmail={user?.email || undefined}
               onRefresh={loadAll}
               onSettingsSaved={refreshSettings}
               onToast={showToast}
@@ -817,46 +994,95 @@ export function HeadPortal() {
             </div>
           )}
 
-          {activeTab === 'enquiries' && (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="p-5 border-b border-slate-200">
-                <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Public Website Enquiries</h2>
-              </div>
-              {enquiries.length === 0 ? (
-                <p className="p-8 text-sm text-slate-500">No enquiries have been submitted yet.</p>
-              ) : (
-                <div className="divide-y divide-slate-200">
-                  {enquiries.map((e) => (
-                    <div key={e.id} className="p-5 flex flex-col md:flex-row md:items-start justify-between gap-4">
-                      <div className="space-y-1">
-                        <p className="font-medium text-[#0B1F3A]">
-                          {e.fullName}
-                          <span className="text-xs font-normal text-slate-500 ml-2">
-                            {LEVEL_LABELS[e.educationLevel]} · {e.subject}
-                          </span>
-                        </p>
-                        <p className="text-xs text-slate-500">{e.email} · {e.phone}</p>
-                        <p className="text-sm text-slate-700 pt-1 max-w-2xl">{e.message}</p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <select
-                          value={e.status}
-                          onChange={(ev) =>
-                            void handleEnquiryStatus(e, ev.target.value as 'new' | 'contacted' | 'closed')
-                          }
-                          className="text-xs border border-slate-300 rounded-lg px-3 py-1.5 bg-white"
-                        >
-                          <option value="new">New</option>
-                          <option value="contacted">Contacted</option>
-                          <option value="closed">Closed</option>
-                        </select>
-                      </div>
-                    </div>
-                  ))}
+          {activeTab === 'enquiries' && (() => {
+            const q = enquirySearch.trim().toLowerCase();
+            const filteredEnquiries = enquiries.filter((e) => {
+              if (enquiryFilter !== 'all' && e.status !== enquiryFilter) return false;
+              if (!q) return true;
+              return (
+                e.fullName.toLowerCase().includes(q) ||
+                (e.email || '').toLowerCase().includes(q) ||
+                e.phone.toLowerCase().includes(q) ||
+                e.subject.toLowerCase().includes(q) ||
+                (e.enquiryCode || '').toLowerCase().includes(q)
+              );
+            });
+            return (
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Public Website Enquiries</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">{filteredEnquiries.length} of {enquiries.length} shown</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="search"
+                      placeholder="Search name, phone, subject..."
+                      value={enquirySearch}
+                      onChange={(ev) => setEnquirySearch(ev.target.value)}
+                      className="text-xs border border-slate-300 rounded-lg px-3 py-1.5"
+                    />
+                    <select
+                      value={enquiryFilter}
+                      onChange={(ev) => setEnquiryFilter(ev.target.value as 'all' | EnquiryRecord['status'])}
+                      className="text-xs border border-slate-300 rounded-lg px-3 py-1.5 bg-white"
+                    >
+                      <option value="all">All Statuses</option>
+                      <option value="new">New</option>
+                      <option value="contacted">Contacted</option>
+                      <option value="follow_up">Follow Up</option>
+                      <option value="converted">Converted</option>
+                      <option value="closed">Closed</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleExportEnquiriesCsv(filteredEnquiries)}
+                      disabled={filteredEnquiries.length === 0}
+                      className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg text-[#0B1F3A] hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      Export CSV
+                    </button>
+                  </div>
                 </div>
-              )}
-            </div>
-          )}
+                {filteredEnquiries.length === 0 ? (
+                  <p className="p-8 text-sm text-slate-500">No enquiries match the current filter.</p>
+                ) : (
+                  <div className="divide-y divide-slate-200">
+                    {filteredEnquiries.map((e) => (
+                      <div key={e.id} className="p-5 flex flex-col md:flex-row md:items-start justify-between gap-4">
+                        <div className="space-y-1">
+                          <p className="font-medium text-[#0B1F3A]">
+                            {e.fullName}
+                            {e.enquiryCode && <span className="ml-2 font-mono text-[11px] text-[#8A6A1E]">{e.enquiryCode}</span>}
+                            <span className="text-xs font-normal text-slate-500 ml-2">
+                              {LEVEL_LABELS[e.educationLevel]} · {e.subject}
+                            </span>
+                          </p>
+                          <p className="text-xs text-slate-500">{e.email || 'No email'} · {e.phone}</p>
+                          <p className="text-sm text-slate-700 pt-1 max-w-2xl">{e.message}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <select
+                            value={e.status}
+                            onChange={(ev) =>
+                              void handleEnquiryStatus(e, ev.target.value as EnquiryRecord['status'])
+                            }
+                            className="text-xs border border-slate-300 rounded-lg px-3 py-1.5 bg-white"
+                          >
+                            <option value="new">New</option>
+                            <option value="contacted">Contacted</option>
+                            <option value="follow_up">Follow Up</option>
+                            <option value="converted">Converted</option>
+                            <option value="closed">Closed</option>
+                          </select>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {activeTab === 'academics' && (
             <div className="space-y-6">
@@ -993,7 +1219,23 @@ export function HeadPortal() {
                               {c.scheduleText ? ` · ${c.scheduleText}` : ''}
                             </p>
                             {roster.length > 0 && (
-                              <p className="text-xs text-slate-600">Roster: {roster.map((r) => r.studentName).join(', ')}</p>
+                              <div className="flex flex-wrap gap-2 pt-1">
+                                {roster.map((r) => (
+                                  <span key={r.id} className="inline-flex items-center gap-1.5 text-xs bg-slate-100 border border-slate-200 rounded px-2 py-0.5 text-slate-700">
+                                    <span>{r.studentName}</span>
+                                    {confirmWithdrawId === r.id ? (
+                                      <>
+                                        <button type="button" onClick={() => void handleWithdrawEnrollment(r, c)} className="text-red-700 font-semibold hover:underline cursor-pointer">Confirm</button>
+                                        <button type="button" onClick={() => setConfirmWithdrawId(null)} className="text-slate-500 hover:underline cursor-pointer">Cancel</button>
+                                      </>
+                                    ) : (
+                                      <button type="button" onClick={() => setConfirmWithdrawId(r.id)} className="text-slate-400 hover:text-red-600 cursor-pointer" title={`Withdraw ${r.studentName}`}>
+                                        ×
+                                      </button>
+                                    )}
+                                  </span>
+                                ))}
+                              </div>
                             )}
                           </div>
                           <button
@@ -1095,6 +1337,7 @@ export function HeadPortal() {
                               {pay.status === 'pending_verification' && (
                                 <>
                                   <button type="button" onClick={() => void handleVerifyPayment(pay, 'verified')} className="px-2 py-1 text-xs bg-emerald-700 text-white rounded cursor-pointer">Verify</button>
+                                  <button type="button" onClick={() => void handleVerifyPayment(pay, 'waived')} className="px-2 py-1 text-xs bg-slate-600 text-white rounded cursor-pointer">Waive</button>
                                   <button type="button" onClick={() => void handleVerifyPayment(pay, 'failed')} className="px-2 py-1 text-xs bg-amber-600 text-white rounded cursor-pointer">Failed</button>
                                   <button type="button" onClick={() => void handleVerifyPayment(pay, 'rejected')} className="px-2 py-1 text-xs bg-red-600 text-white rounded cursor-pointer">Reject</button>
                                 </>

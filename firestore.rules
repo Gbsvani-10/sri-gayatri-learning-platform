@@ -121,6 +121,10 @@ service cloud.firestore {
       return hasPublicSettings() && ('waitingListEnabled' in publicSettings()) && publicSettings().waitingListEnabled == true;
     }
 
+    function isOfflinePaymentsEnabled() {
+      return hasPublicSettings() && ('offlinePaymentsEnabled' in publicSettings()) && publicSettings().offlinePaymentsEnabled == true;
+    }
+
     function isValidLevelMap(m) {
       return m is map &&
         m.keys().hasAll(['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate']) &&
@@ -139,10 +143,11 @@ service cloud.firestore {
           'admissionsOpen', 'classesRunning', 'admissionStatus',
           'interestRegistrationEnabled', 'waitingListEnabled',
           'offlinePaymentsEnabled', 'onlinePaymentsEnabled',
-          'intakeCapacityTotal', 'enrolledCount',
-          'levelCapacities', 'levelEnrolledCounts',
+          'intakeCapacityTotal', 'enrolledCount', 'waitingListCount',
+          'levelCapacities', 'levelEnrolledCounts', 'courseEnrolledCounts',
           'statusLabel', 'statusMessage', 'academicYear',
-          'phone', 'email', 'address', 'hours', 'updatedAt'
+          'phone', 'email', 'address', 'hours',
+          'updatedBy', 'updatedByEmail', 'updatedAt'
         ]) &&
         d.admissionsOpen is bool &&
         d.classesRunning is bool &&
@@ -153,15 +158,19 @@ service cloud.firestore {
         (!('onlinePaymentsEnabled' in d) || d.onlinePaymentsEnabled is bool) &&
         (!('intakeCapacityTotal' in d) || (d.intakeCapacityTotal is number && d.intakeCapacityTotal >= 0 && d.intakeCapacityTotal <= 100000)) &&
         (!('enrolledCount' in d) || (d.enrolledCount is number && d.enrolledCount >= 0 && d.enrolledCount <= 100000)) &&
+        (!('waitingListCount' in d) || (d.waitingListCount is number && d.waitingListCount >= 0 && d.waitingListCount <= 100000)) &&
         (!('levelCapacities' in d) || isValidLevelMap(d.levelCapacities)) &&
         (!('levelEnrolledCounts' in d) || isValidLevelMap(d.levelEnrolledCounts)) &&
+        (!('courseEnrolledCounts' in d) || (d.courseEnrolledCounts is map && d.courseEnrolledCounts.size() <= 100)) &&
         isNonEmptyStr(d.statusLabel, 120) &&
         isNonEmptyStr(d.statusMessage, 500) &&
         isNonEmptyStr(d.academicYear, 30) &&
-        isNonEmptyStr(d.phone, 40) &&
+        isNonEmptyStr(d.phone, 60) &&
         isNonEmptyStr(d.email, 180) &&
         isNonEmptyStr(d.address, 260) &&
         isNonEmptyStr(d.hours, 160) &&
+        isOptStr(d, 'updatedBy', 128) &&
+        isOptStr(d, 'updatedByEmail', 180) &&
         d.updatedAt is timestamp;
     }
 
@@ -186,7 +195,7 @@ service cloud.firestore {
         (!('learningMethod' in d) || d.learningMethod in ['offline', 'online', 'undecided']) &&
         (!('consentToContact' in d) || d.consentToContact is bool) &&
         (d.message is string && d.message.size() <= 1200) &&
-        d.status in ['new', 'contacted', 'closed'] &&
+        d.status in ['new', 'contacted', 'follow_up', 'converted', 'closed'] &&
         d.createdAt is timestamp;
     }
 
@@ -268,7 +277,7 @@ service cloud.firestore {
           'studentId', 'fullName', 'educationLevel', 'currentClass', 'subjects',
           'preferredLanguage', 'learningMode', 'learningMethod',
           'guardianName', 'guardianPhone', 'email', 'phone',
-          'hasAuthAccount', 'authUid', 'status', 'enrollmentSource', 'notes',
+          'hasAuthAccount', 'authUid', 'accountUid', 'status', 'enrollmentSource', 'notes',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(d.studentId) &&
@@ -286,6 +295,7 @@ service cloud.firestore {
         isOptStr(d, 'phone', 30) &&
         d.hasAuthAccount is bool &&
         isOptStr(d, 'authUid', 128) &&
+        isOptStr(d, 'accountUid', 128) &&
         d.status in ['active', 'inactive', 'graduated', 'withdrawn'] &&
         d.enrollmentSource in ['manual', 'application', 'portal'] &&
         isOptStr(d, 'notes', 600) &&
@@ -300,7 +310,8 @@ service cloud.firestore {
         ]) &&
         d.keys().hasOnly([
           'teacherId', 'displayName', 'photoUrl', 'qualifications', 'experience',
-          'subjects', 'educationLevels', 'methodology', 'isPublic', 'updatedAt'
+          'subjects', 'educationLevels', 'methodology', 'isPublic',
+          'approvalStatus', 'publicationConsent', 'verifiedAt', 'updatedAt'
         ]) &&
         isValidId(d.teacherId) &&
         isNonEmptyStr(d.displayName, 120) &&
@@ -313,6 +324,9 @@ service cloud.firestore {
         (d.educationLevels.size() == 0 || d.educationLevels[0] in ['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate']) &&
         isNonEmptyStr(d.methodology, 600) &&
         d.isPublic is bool &&
+        (!('approvalStatus' in d) || d.approvalStatus in ['pending', 'approved', 'rejected']) &&
+        (!('publicationConsent' in d) || d.publicationConsent is bool) &&
+        (!('verifiedAt' in d) || d.verifiedAt is timestamp) &&
         d.updatedAt is timestamp;
     }
 
@@ -495,10 +509,10 @@ service cloud.firestore {
         isValidId(d.studentId) &&
         isNonEmptyStr(d.studentName, 120) &&
         isValidId(d.recordedBy) &&
-        d.amount is number && d.amount > 0 && d.amount <= 1000000 &&
+        d.amount is number && (d.amount > 0 || (d.amount == 0 && d.status == 'waived')) && d.amount <= 1000000 &&
         d.method in ['razorpay', 'upi', 'cash', 'bank_transfer', 'cheque'] &&
         isNonEmptyStr(d.referenceId, 140) &&
-        d.status in ['pending_verification', 'verified', 'failed', 'rejected', 'refunded'] &&
+        d.status in ['pending_verification', 'verified', 'failed', 'rejected', 'refunded', 'waived'] &&
         isNonEmptyStr(d.receiptNumber, 60) &&
         isOptStr(d, 'notes', 400) &&
         d.createdAt is timestamp &&
@@ -634,6 +648,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow update: if isValidId(applicationId) && isAdmin() &&
         isValidAdmissionApplication(incoming()) &&
+        (incoming().status != 'enrolled' || existing().status == 'approved') &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
       allow delete: if isValidId(applicationId) && isAdmin();
@@ -662,11 +677,11 @@ service cloud.firestore {
       allow get: if isValidId(studentId) && (
         isAdmin() ||
         isLinkedParentOf(studentId) ||
-        (isSignedIn() && existing().authUid == request.auth.uid)
+        (isSignedIn() && (existing().accountUid == request.auth.uid || existing().authUid == request.auth.uid))
       );
       allow list: if isAdmin() ||
         isLinkedParentOf(studentId) ||
-        (isSignedIn() && existing().authUid == request.auth.uid);
+        (isSignedIn() && (existing().accountUid == request.auth.uid || existing().authUid == request.auth.uid));
       allow create: if isValidId(studentId) && isAdmin() &&
         isValidStudentRecord(incoming()) &&
         incoming().studentId == studentId &&
@@ -680,10 +695,15 @@ service cloud.firestore {
       allow delete: if isValidId(studentId) && isAdmin();
     }
 
-    // Public-facing approved teacher profiles (never store private email or phone here)
+    // Public-facing approved teacher profiles (requires BOTH Head approval AND teacher consent; never stores private email or phone)
     match /teacherProfilesPublic/{teacherId} {
-      allow get: if isValidId(teacherId) && (isAdmin() || existing().isPublic == true);
-      allow list: if isAdmin() || existing().isPublic == true;
+      allow get: if isValidId(teacherId) && (
+        isAdmin() ||
+        (existing().isPublic == true && existing().approvalStatus == 'approved' && existing().publicationConsent == true)
+      );
+      allow list: if isAdmin() || (
+        existing().isPublic == true && existing().approvalStatus == 'approved' && existing().publicationConsent == true
+      );
       allow create: if isValidId(teacherId) && isAdmin() &&
         isValidPublicTeacherProfile(incoming()) &&
         incoming().teacherId == teacherId &&
@@ -909,6 +929,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             isVerified() &&
+            isOfflinePaymentsEnabled() &&
             incoming().recordedBy == request.auth.uid &&
             incoming().status == 'pending_verification' &&
             (

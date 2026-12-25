@@ -27,12 +27,14 @@ import {
 } from '../src/lib/authHelpers.ts';
 import {
   buildCsvDocument,
+  canEnrollApplicationStatus,
   checkCapacityAllowsEnrollment,
   computeAvailableSeats,
   computeSubmissionFingerprint,
   generateOfflineStudentId,
   generateReferenceCode,
   getAdmissionBadgeMeta,
+  isTeacherProfilePubliclyEligible,
   normalizeLevelMap,
   resolveAdmissionStatus,
   sanitizeCsvCell,
@@ -193,7 +195,7 @@ test('business info accurately reflects historical Visweswarayapuram status with
   assert.equal(DEFAULT_CENTRE_SETTINGS.waitingListEnabled, false);
   assert.equal(DEFAULT_CENTRE_SETTINGS.intakeCapacityTotal, 0);
   assert.match(DEFAULT_CENTRE_SETTINGS.statusMessage, /Visweswarayapuram, Andhra Pradesh/);
-  assert.match(DEFAULT_CENTRE_SETTINGS.statusMessage, /not currently running/i);
+  assert.match(DEFAULT_CENTRE_SETTINGS.statusMessage, /not currently active/i);
   assert.doesNotMatch(DEFAULT_CENTRE_SETTINGS.address, /Hyderabad/i);
   assert.doesNotMatch(DEFAULT_CENTRE_SETTINGS.phone, /\d{5}/);
   assert.doesNotMatch(DEFAULT_CENTRE_SETTINGS.email, /@/);
@@ -282,7 +284,21 @@ test('admissions helpers handle 3-state status, legacy fallback, badge CTAs, and
 
   assert.equal(getAdmissionBadgeMeta('closed').ctaHref, '/enquiry');
   assert.equal(getAdmissionBadgeMeta('open').ctaHref, '/apply');
-  assert.equal(getAdmissionBadgeMeta('full').ctaHref, '/waiting-list');
+  assert.equal(getAdmissionBadgeMeta('full', false).ctaHref, '/enquiry');
+  assert.equal(getAdmissionBadgeMeta('full', false).ctaLabel, 'Register Your Interest');
+  assert.equal(getAdmissionBadgeMeta('full', true).ctaHref, '/waiting-list');
+  assert.equal(getAdmissionBadgeMeta('full', true).ctaLabel, 'Join Waiting List');
+
+  assert.equal(canEnrollApplicationStatus('pending'), false);
+  assert.equal(canEnrollApplicationStatus('rejected'), false);
+  assert.equal(canEnrollApplicationStatus('withdrawn'), false);
+  assert.equal(canEnrollApplicationStatus('enrolled'), false);
+  assert.equal(canEnrollApplicationStatus('approved'), true);
+
+  assert.equal(isTeacherProfilePubliclyEligible({ isPublic: true, approvalStatus: 'pending', publicationConsent: true }), false);
+  assert.equal(isTeacherProfilePubliclyEligible({ isPublic: true, approvalStatus: 'approved', publicationConsent: false }), false);
+  assert.equal(isTeacherProfilePubliclyEligible({ isPublic: false, approvalStatus: 'approved', publicationConsent: true }), false);
+  assert.equal(isTeacherProfilePubliclyEligible({ isPublic: true, approvalStatus: 'approved', publicationConsent: true }), true);
 
   // Unconfigured capacity returns null so numbers are never fabricated
   assert.equal(computeAvailableSeats(0, 0), null);
@@ -352,6 +368,26 @@ test('firestore.rules enforces admission gates, new collections, and public teac
   const fnBlock = rules.slice(fnStart, fnStart + 800);
   assert.doesNotMatch(fnBlock, /'email'/);
   assert.doesNotMatch(fnBlock, /'phone'/);
+
+  // Audit hardening assertions on rules
+  assert.match(rules, /incoming\(\)\.status != 'enrolled' \|\| existing\(\)\.status == 'approved'/);
+  assert.match(rules, /existing\(\)\.approvalStatus == 'approved'/);
+  assert.match(rules, /existing\(\)\.publicationConsent == true/);
+  assert.match(rules, /function isOfflinePaymentsEnabled\(\)/);
+  assert.match(rules, /'waived'/);
+  assert.match(rules, /'follow_up'/);
+  assert.match(rules, /'converted'/);
+  assert.match(rules, /accountUid/);
+
+  // Audit hardening assertions on server.ts and HeadAdmissionsTab.tsx
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+  assert.match(serverSource, /fetchFirestoreDocAsUser\('settings\/public'/);
+  assert.match(serverSource, /paymentOrderLimiter\.allow/);
+  assert.match(serverSource, /candidate\.startsWith\(distPath \+ path\.sep\)/);
+
+  const headAdm = fs.readFileSync('src/components/head/HeadAdmissionsTab.tsx', 'utf8');
+  assert.match(headAdm, /canEnrollApplicationStatus\(app\.status\)/);
+  assert.match(headAdm, /canEnrollApplicationStatus\(latestApp\.status\)/);
 });
 
 

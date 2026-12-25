@@ -35,34 +35,34 @@ export function AboutPage() {
             <div className="h-full min-h-[320px] rounded-2xl overflow-hidden border border-slate-200">
               <SmartImage
                 asset={RESPONSIVE_MEDIA.academicLibrary}
-                alt="Reference library and reading lounge representing Sri Gayatri Tuition Center"
+                alt="Illustrative reference library and reading lounge representing Sri Gayatri Tuition Center"
                 fallbackTitle="Academic Reading Lounge"
+                caption="Illustrative educational image — not an actual photograph of the centre."
               />
             </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 pt-10 border-t border-slate-200">
-          <div>
-            <p className="font-mono text-xs text-[#8A6A1E] mb-2">01</p>
-            <h2 className="font-display text-xl font-semibold text-[#0B1F3A]">Clarity Before Speed</h2>
-            <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-              We verify foundational comprehension before moving on to complex problem sets or timed papers.
-            </p>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-10 border-t border-slate-200">
+          <div className="bg-white border border-slate-200 rounded-2xl p-7 space-y-3">
+            <p className="text-xs font-semibold text-[#8A6A1E]">Historical Facts (Approx. 1995–2012)</p>
+            <h2 className="font-display text-2xl font-semibold text-[#0B1F3A]">What Sri Gayatri Tuition Center practised</h2>
+            <ul className="space-y-2 text-sm text-slate-600 list-disc pl-5">
+              <li>Located in Visweswarayapuram, Andhra Pradesh, founded by the owner’s father and mother.</li>
+              <li>Taught all subjects from Kindergarten/School level through M.Tech.</li>
+              <li>Instruction delivered in both English and Telugu.</li>
+              <li>Offered both individual (1:1) and group tuition with emphasis on individual attention and doubt clearing.</li>
+            </ul>
           </div>
-          <div>
-            <p className="font-mono text-xs text-[#8A6A1E] mb-2">02</p>
-            <h2 className="font-display text-xl font-semibold text-[#0B1F3A]">Transparent Operations</h2>
-            <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-              Attendance, marks, assignments, fee ledgers, and operational announcements stay accurately updated in real time.
-            </p>
-          </div>
-          <div>
-            <p className="font-mono text-xs text-[#8A6A1E] mb-2">03</p>
-            <h2 className="font-display text-xl font-semibold text-[#0B1F3A]">Balanced Mentorship</h2>
-            <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-              Faculty pair human empathy with structured study materials and optional AI-assisted revision tools.
-            </p>
+          <div className="bg-[#0B1F3A] text-white rounded-2xl p-7 space-y-3">
+            <p className="text-xs font-semibold text-[#C8A24A]">Proposed Future Platform (If Reopened)</p>
+            <h2 className="font-display text-2xl font-semibold">Prepared for structured digital support</h2>
+            <ul className="space-y-2 text-sm text-slate-300 list-disc pl-5">
+              <li>Formal admission workflows, capacity tracking, and waiting-list management controlled by the Head.</li>
+              <li>Separate portals for Head, Teachers, Parents, and optional Student accounts.</li>
+              <li>Attendance, marks, assignments, and verified fee receipts recorded transparently if classes resume.</li>
+              <li>Optional bilingual AI study assistance for approved portal members.</li>
+            </ul>
           </div>
         </div>
       </div>
@@ -100,7 +100,10 @@ export function TopicShowcasePage({
   highlights,
 }: TopicPageProps) {
   const { settings } = useAuth();
-  const admissionMeta = getAdmissionBadgeMeta(resolveAdmissionStatus(settings));
+  const admissionMeta = getAdmissionBadgeMeta(
+    resolveAdmissionStatus(settings),
+    Boolean(settings.waitingListEnabled),
+  );
   usePageMeta({
     title: `${title} | Sri Gayatri Tuition Center`,
     description,
@@ -147,7 +150,12 @@ export function TopicShowcasePage({
           </div>
           <div className="lg:col-span-6">
             <div className="h-full min-h-[320px] rounded-2xl overflow-hidden border border-slate-200">
-              <SmartImage asset={asset} alt={imageAlt} fallbackTitle={title} />
+              <SmartImage
+                asset={asset}
+                alt={imageAlt}
+                fallbackTitle={title}
+                caption="Illustrative educational image — not an actual photograph of the centre."
+              />
             </div>
           </div>
         </div>
@@ -209,7 +217,8 @@ export function TopicShowcasePage({
 
 export function ContactPage() {
   const { settings } = useAuth();
-  const admissionMeta = getAdmissionBadgeMeta(resolveAdmissionStatus(settings));
+  const admissionStatus = resolveAdmissionStatus(settings);
+  const admissionMeta = getAdmissionBadgeMeta(admissionStatus, Boolean(settings.waitingListEnabled));
   usePageMeta({
     title: 'Contact | Sri Gayatri Tuition Center',
     description:
@@ -221,12 +230,19 @@ export function ContactPage() {
     <PublicLayout>
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-14">
         <div className="max-w-2xl mb-10">
-          <p className="text-xs font-medium text-[#8A6A1E] mb-2">Contact & Status</p>
+          <div className="flex flex-wrap items-center gap-2.5 mb-3">
+            <span className={`text-xs font-medium px-2.5 py-1 rounded-md border ${admissionMeta.toneClass}`}>
+              {admissionMeta.label}
+            </span>
+            <span className="text-xs font-medium text-[#8A6A1E]">Contact &amp; Status</span>
+          </div>
           <h1 className="font-display text-4xl font-semibold text-[#0B1F3A]">
             Reach Sri Gayatri Tuition Center.
           </h1>
           <p className="mt-4 text-base text-slate-600 leading-relaxed">
-            {settings.statusMessage}
+            {admissionStatus === 'closed'
+              ? 'The centre is currently closed and reopening has not yet been decided. Please use the online enquiry / interest registration form below until verified phone, email, and address details are published.'
+              : settings.statusMessage}
           </p>
         </div>
 
@@ -255,9 +271,9 @@ export function ContactPage() {
 
         <div className="bg-[#0B1F3A] text-white rounded-2xl p-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
           <div>
-            <h2 className="font-display text-2xl font-semibold">Have a question about courses or batches?</h2>
+            <h2 className="font-display text-2xl font-semibold">Have a question or want reopening updates?</h2>
             <p className="text-sm text-slate-300 mt-1.5">
-              Leave your enquiry online and the Tuition Center Head will respond directly.
+              Use the online enquiry form below — no payment is collected and no account is created.
             </p>
           </div>
           <Link

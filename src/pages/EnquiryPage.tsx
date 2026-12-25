@@ -84,7 +84,7 @@ const formSchema = z.object({
 export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
   const { settings, user } = useAuth();
   const admissionStatus = resolveAdmissionStatus(settings);
-  const badgeMeta = getAdmissionBadgeMeta(admissionStatus);
+  const badgeMeta = getAdmissionBadgeMeta(admissionStatus, Boolean(settings.waitingListEnabled));
   const availableSeats =
     admissionStatus === 'open'
       ? computeAvailableSeats(settings.intakeCapacityTotal, settings.enrolledCount)
@@ -400,7 +400,9 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
             <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto mb-4" strokeWidth={1.75} />
             <h2 className="font-display text-2xl font-semibold text-[#0B1F3A]">{pageMeta.confirmedTitle}</h2>
             <p className="mt-3 text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-              Your submission has been recorded securely. Please save your reference ID below for future correspondence:
+              {mode === 'interest' && admissionStatus === 'closed'
+                ? 'Your interest has been registered successfully. This is not a confirmed admission or seat reservation. The centre is currently closed. We will contact you if reopening is announced.'
+                : 'Your submission has been recorded securely. Please save your reference ID below for future correspondence:'}
             </p>
             <p className="mt-4 inline-block font-mono text-base font-semibold text-[#0B1F3A] bg-slate-100 border border-slate-300 rounded-lg px-4 py-2">
               {referenceCode}

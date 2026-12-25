@@ -11,7 +11,10 @@ export function resolveAdmissionStatus(settings: Partial<CentreSettings>): Admis
   return settings.admissionsOpen ? 'open' : 'closed';
 }
 
-export function getAdmissionBadgeMeta(status: AdmissionStatus): {
+export function getAdmissionBadgeMeta(
+  status: AdmissionStatus,
+  waitingListEnabled = false,
+): {
   label: string;
   ctaLabel: string;
   ctaHref: string;
@@ -26,12 +29,19 @@ export function getAdmissionBadgeMeta(status: AdmissionStatus): {
     };
   }
   if (status === 'full') {
-    return {
-      label: 'Intake Full',
-      ctaLabel: 'Join Waiting List',
-      ctaHref: '/waiting-list',
-      toneClass: 'bg-amber-50 text-amber-900 border-amber-200',
-    };
+    return waitingListEnabled
+      ? {
+          label: 'Intake Full',
+          ctaLabel: 'Join Waiting List',
+          ctaHref: '/waiting-list',
+          toneClass: 'bg-amber-50 text-amber-900 border-amber-200',
+        }
+      : {
+          label: 'Intake Full',
+          ctaLabel: 'Register Your Interest',
+          ctaHref: '/enquiry',
+          toneClass: 'bg-amber-50 text-amber-900 border-amber-200',
+        };
   }
   return {
     label: 'Currently Closed',
@@ -39,6 +49,28 @@ export function getAdmissionBadgeMeta(status: AdmissionStatus): {
     ctaHref: '/enquiry',
     toneClass: 'bg-slate-100 text-[#0B1F3A] border-slate-300',
   };
+}
+
+/**
+ * Only explicitly approved applications may transition to enrolled.
+ */
+export function canEnrollApplicationStatus(status: string | undefined): boolean {
+  return status === 'approved';
+}
+
+/**
+ * A teacher profile is publicly visible ONLY when Head approved AND teacher consented.
+ */
+export function isTeacherProfilePubliclyEligible(profile: {
+  isPublic?: boolean;
+  approvalStatus?: string;
+  publicationConsent?: boolean;
+}): boolean {
+  return Boolean(
+    profile.isPublic === true &&
+      profile.approvalStatus === 'approved' &&
+      profile.publicationConsent === true,
+  );
 }
 
 /**

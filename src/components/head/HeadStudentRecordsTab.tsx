@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { UserPlus } from 'lucide-react';
 import { db } from '../../lib/firebase';
-import { generateOfflineStudentId } from '../../lib/admissions';
+import { generateOfflineStudentId, normalizeLevelMap } from '../../lib/admissions';
 import { EDUCATION_LEVEL_ORDER, LEVEL_LABELS } from '../../lib/constants';
 import type {
+  CentreSettings,
   EducationLevel,
   LearningMethod,
   LearningMode,
@@ -32,6 +33,7 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
     guardianPhone: '',
     email: '',
     phone: '',
+    accountUid: '',
     notes: '',
   });
   const [saving, setSaving] = useState(false);
@@ -47,26 +49,47 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 20);
+      const linkedUid = form.accountUid.trim();
+      const studentRef = doc(db, 'studentRecords', studentId);
+      const settingsRef = doc(db, 'settings', 'public');
 
-      await setDoc(doc(db, 'studentRecords', studentId), {
-        studentId,
-        fullName: form.fullName.trim(),
-        educationLevel: form.educationLevel,
-        ...(form.currentClass.trim() ? { currentClass: form.currentClass.trim() } : {}),
-        subjects: subjects.length > 0 ? subjects : ['All subjects'],
-        preferredLanguage: form.preferredLanguage,
-        learningMode: form.learningMode,
-        learningMethod: form.learningMethod,
-        ...(form.guardianName.trim() ? { guardianName: form.guardianName.trim() } : {}),
-        ...(form.guardianPhone.trim() ? { guardianPhone: form.guardianPhone.trim() } : {}),
-        ...(form.email.trim() ? { email: form.email.trim() } : {}),
-        ...(form.phone.trim() ? { phone: form.phone.trim() } : {}),
-        hasAuthAccount: false,
-        status: 'active',
-        enrollmentSource: 'manual',
-        ...(form.notes.trim() ? { notes: form.notes.trim().slice(0, 600) } : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      await runTransaction(db, async (tx) => {
+        const settingsSnap = await tx.get(settingsRef);
+        tx.set(studentRef, {
+          studentId,
+          fullName: form.fullName.trim(),
+          educationLevel: form.educationLevel,
+          ...(form.currentClass.trim() ? { currentClass: form.currentClass.trim() } : {}),
+          subjects: subjects.length > 0 ? subjects : ['All subjects'],
+          preferredLanguage: form.preferredLanguage,
+          learningMode: form.learningMode,
+          learningMethod: form.learningMethod,
+          ...(form.guardianName.trim() ? { guardianName: form.guardianName.trim() } : {}),
+          ...(form.guardianPhone.trim() ? { guardianPhone: form.guardianPhone.trim() } : {}),
+          ...(form.email.trim() ? { email: form.email.trim() } : {}),
+          ...(form.phone.trim() ? { phone: form.phone.trim() } : {}),
+          hasAuthAccount: Boolean(linkedUid),
+          ...(linkedUid ? { accountUid: linkedUid, authUid: linkedUid } : {}),
+          status: 'active',
+          enrollmentSource: 'manual',
+          ...(form.notes.trim() ? { notes: form.notes.trim().slice(0, 600) } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (settingsSnap.exists()) {
+          const sData = settingsSnap.data() as CentreSettings;
+          const nextTotal = Math.max(0, Number(sData.enrolledCount ?? 0)) + 1;
+          const levelMap = normalizeLevelMap(sData.levelEnrolledCounts);
+          levelMap[form.educationLevel] = Math.max(0, levelMap[form.educationLevel]) + 1;
+          const cap = Math.max(0, Number(sData.intakeCapacityTotal ?? 0));
+          tx.update(settingsRef, {
+            enrolledCount: nextTotal,
+            levelEnrolledCounts: levelMap,
+            ...(cap > 0 && nextTotal >= cap ? { admissionStatus: 'full', admissionsOpen: false, statusLabel: 'Intake Full' } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
 
       await logAction('student_record_created', 'studentRecords', studentId, `Offline student ${form.fullName.trim()}`);
@@ -82,9 +105,10 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
         guardianPhone: '',
         email: '',
         phone: '',
+        accountUid: '',
         notes: '',
       });
-      onToast(`Created offline student record ${studentId}.`);
+      onToast(`Created student record ${studentId}.`);
       await onRefresh();
     } catch (err) {
       console.error(err);
@@ -95,13 +119,42 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
   };
 
   const handleStatusChange = async (record: StudentRecord, status: StudentRecord['status']) => {
-    await updateDoc(doc(db, 'studentRecords', record.id), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
-    await logAction('student_record_status', 'studentRecords', record.id, `${record.fullName} -> ${status}`);
-    onToast(`Updated ${record.fullName} to ${status}.`);
-    await onRefresh();
+    const recRef = doc(db, 'studentRecords', record.id);
+    const settingsRef = doc(db, 'settings', 'public');
+    try {
+      await runTransaction(db, async (tx) => {
+        const [recSnap, settingsSnap] = await Promise.all([tx.get(recRef), tx.get(settingsRef)]);
+        if (!recSnap.exists()) throw new Error('Student record not found.');
+        const prev = recSnap.data() as StudentRecord;
+        tx.update(recRef, {
+          status,
+          updatedAt: serverTimestamp(),
+        });
+
+        const delta =
+          prev.status === 'active' && status !== 'active'
+            ? -1
+            : prev.status !== 'active' && status === 'active'
+              ? 1
+              : 0;
+        if (delta !== 0 && settingsSnap.exists()) {
+          const sData = settingsSnap.data() as CentreSettings;
+          const nextTotal = Math.max(0, Number(sData.enrolledCount ?? 0) + delta);
+          const levelMap = normalizeLevelMap(sData.levelEnrolledCounts);
+          levelMap[prev.educationLevel] = Math.max(0, levelMap[prev.educationLevel] + delta);
+          tx.update(settingsRef, {
+            enrolledCount: nextTotal,
+            levelEnrolledCounts: levelMap,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+      await logAction('student_record_status', 'studentRecords', record.id, `${record.fullName} -> ${status}`);
+      onToast(`Updated ${record.fullName} to ${status}.`);
+      await onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not update student status.');
+    }
   };
 
   return (
@@ -136,7 +189,8 @@ export function HeadStudentRecordsTab({ studentRecords, onRefresh, onToast, logA
           <input placeholder="Guardian Name (optional)" value={form.guardianName} onChange={(e) => setForm({ ...form, guardianName: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
           <input placeholder="Guardian Phone (optional)" value={form.guardianPhone} onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
           <input placeholder="Student Email (optional)" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
-          <input placeholder="Notes (optional)" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="md:col-span-2 text-sm border border-slate-300 rounded-lg px-3 py-2" />
+          <input placeholder="Linked Auth UID (optional)" value={form.accountUid} onChange={(e) => setForm({ ...form, accountUid: e.target.value })} className="text-sm font-mono border border-slate-300 rounded-lg px-3 py-2" />
+          <input placeholder="Notes (optional)" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
           <button type="submit" disabled={saving} className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer disabled:opacity-50">
             <UserPlus className="w-4 h-4" /> {saving ? 'Creating...' : 'Create Student Record'}
           </button>

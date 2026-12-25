@@ -6,6 +6,7 @@ import { getAdmissionBadgeMeta, resolveAdmissionStatus } from '../lib/admissions
 import { BrandCrest } from './BrandMark';
 
 const NAV_LINKS = [
+  { to: '/', label: 'Home' },
   { to: '/about', label: 'About' },
   { to: '/courses', label: 'Courses' },
   { to: '/methodology', label: 'Methodology' },
@@ -28,9 +29,9 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
           : '/pending'
     : '/get-started';
 
-  const ctaLabel = user ? 'Open Portal' : 'Get Started';
+  const ctaLabel = user ? 'Open Portal' : 'Portal Sign In';
   const admissionStatus = resolveAdmissionStatus(settings);
-  const admissionMeta = getAdmissionBadgeMeta(admissionStatus);
+  const admissionMeta = getAdmissionBadgeMeta(admissionStatus, Boolean(settings.waitingListEnabled));
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0F172A]">
@@ -65,6 +66,9 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
+            <span className={`hidden xl:inline-flex items-center text-[11px] font-medium px-2.5 py-1 rounded-md border whitespace-nowrap ${admissionMeta.toneClass}`}>
+              {admissionMeta.label}
+            </span>
             <Link
               to={portalPath}
               className="hidden sm:inline-flex items-center justify-center px-5 py-2 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] transition-colors whitespace-nowrap shrink-0"

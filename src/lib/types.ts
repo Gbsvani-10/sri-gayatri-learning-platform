@@ -35,8 +35,10 @@ export interface CentreSettings {
   onlinePaymentsEnabled?: boolean;
   intakeCapacityTotal?: number;
   enrolledCount?: number;
+  waitingListCount?: number;
   levelCapacities?: LevelNumberMap;
   levelEnrolledCounts?: LevelNumberMap;
+  courseEnrolledCounts?: Record<string, number>;
   statusLabel: string;
   statusMessage: string;
   academicYear: string;
@@ -44,6 +46,8 @@ export interface CentreSettings {
   email: string;
   address: string;
   hours: string;
+  updatedBy?: string;
+  updatedByEmail?: string;
   updatedAt?: Timestamp;
 }
 
@@ -85,7 +89,7 @@ export interface EnquiryRecord {
   learningMethod?: LearningMethod;
   consentToContact?: boolean;
   message: string;
-  status: 'new' | 'contacted' | 'closed';
+  status: 'new' | 'contacted' | 'follow_up' | 'converted' | 'closed';
   createdAt?: Timestamp;
 }
 
@@ -150,6 +154,7 @@ export interface StudentRecord {
   phone?: string;
   hasAuthAccount: boolean;
   authUid?: string;
+  accountUid?: string;
   status: 'active' | 'inactive' | 'graduated' | 'withdrawn';
   enrollmentSource: 'manual' | 'application' | 'portal';
   notes?: string;
@@ -168,6 +173,9 @@ export interface PublicTeacherProfile {
   educationLevels: EducationLevel[];
   methodology: string;
   isPublic: boolean;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  publicationConsent?: boolean;
+  verifiedAt?: Timestamp;
   updatedAt?: Timestamp;
 }
 
@@ -324,7 +332,7 @@ export interface FeePaymentRecord {
   amount: number;
   method: 'razorpay' | 'upi' | 'cash' | 'bank_transfer' | 'cheque';
   referenceId: string;
-  status: 'pending_verification' | 'verified' | 'failed' | 'rejected' | 'refunded';
+  status: 'pending_verification' | 'verified' | 'failed' | 'rejected' | 'refunded' | 'waived';
   receiptNumber: string;
   notes?: string;
   createdAt?: Timestamp;

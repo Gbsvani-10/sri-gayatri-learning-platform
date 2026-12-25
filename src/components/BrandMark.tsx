@@ -33,6 +33,7 @@ interface SmartImageProps {
   priority?: boolean;
   width?: number;
   height?: number;
+  caption?: string;
 }
 
 export function SmartImage({
@@ -44,6 +45,7 @@ export function SmartImage({
   priority = false,
   width,
   height,
+  caption,
 }: SmartImageProps) {
   const [failed, setFailed] = useState(false);
 
@@ -66,28 +68,24 @@ export function SmartImage({
     );
   }
 
-  if (asset) {
-    return (
-      <picture className="block w-full h-full">
-        <source type="image/avif" srcSet={asset.avifSrcSet} sizes={asset.sizes} />
-        <source type="image/webp" srcSet={asset.webpSrcSet} sizes={asset.sizes} />
-        <img
-          src={asset.jpg}
-          alt={alt}
-          width={imgWidth}
-          height={imgHeight}
-          loading={priority ? 'eager' : 'lazy'}
-          decoding={priority ? 'sync' : 'async'}
-          fetchPriority={priority ? 'high' : 'auto'}
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          className={className}
-        />
-      </picture>
-    );
-  }
-
-  return (
+  const mediaElement = asset ? (
+    <picture className="block w-full h-full">
+      <source type="image/avif" srcSet={asset.avifSrcSet} sizes={asset.sizes} />
+      <source type="image/webp" srcSet={asset.webpSrcSet} sizes={asset.sizes} />
+      <img
+        src={asset.jpg}
+        alt={alt}
+        width={imgWidth}
+        height={imgHeight}
+        loading={priority ? 'eager' : 'lazy'}
+        decoding={priority ? 'sync' : 'async'}
+        fetchPriority={priority ? 'high' : 'auto'}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className={className}
+      />
+    </picture>
+  ) : (
     <img
       src={imgSrc}
       alt={alt}
@@ -101,4 +99,17 @@ export function SmartImage({
       className={className}
     />
   );
+
+  if (caption) {
+    return (
+      <figure className="relative w-full h-full m-0">
+        {mediaElement}
+        <figcaption className="absolute bottom-0 inset-x-0 bg-[#0B1F3A]/80 backdrop-blur-[2px] text-white/90 text-[11px] px-3 py-1.5 leading-snug">
+          {caption}
+        </figcaption>
+      </figure>
+    );
+  }
+
+  return mediaElement;
 }

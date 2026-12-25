@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { PublicLayout } from '../components/PublicLayout';
+import { useAuth } from '../context/AuthContext';
+import { getAdmissionBadgeMeta, resolveAdmissionStatus } from '../lib/admissions';
 import { db } from '../lib/firebase';
 import {
   CATALOG_FALLBACK_COURSES,
@@ -31,6 +33,9 @@ export function CoursesPage() {
     canonicalPath: '/courses',
   });
 
+  const { settings } = useAuth();
+  const admissionStatus = resolveAdmissionStatus(settings);
+  const badgeMeta = getAdmissionBadgeMeta(admissionStatus, Boolean(settings.waitingListEnabled));
   const [filter, setFilter] = useState<FilterKey>('all');
   const [liveCourses, setLiveCourses] = useState<CourseRecord[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -71,7 +76,12 @@ export function CoursesPage() {
     <PublicLayout>
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-14">
         <div className="max-w-2xl mb-10">
-          <p className="text-xs font-medium text-[#8A6A1E] mb-2">Course Catalog</p>
+          <div className="flex flex-wrap items-center gap-2.5 mb-3">
+            <span className={`text-xs font-medium px-2.5 py-1 rounded-md border ${badgeMeta.toneClass}`}>
+              {badgeMeta.label}
+            </span>
+            <span className="text-xs font-medium text-[#8A6A1E]">Course Catalog</span>
+          </div>
           <h1 className="font-display text-4xl font-semibold text-[#0B1F3A] [text-wrap:balance]">
             Academic programs built for depth and clarity.
           </h1>
@@ -79,7 +89,7 @@ export function CoursesPage() {
             Browse our structured tracks across kindergarten, primary, school, intermediate, undergraduate, and postgraduate studies.
           </p>
           <p className="mt-3 text-xs font-medium text-[#8A6A1E] bg-[#F8F0DC]/60 border border-[#C8A24A]/40 rounded-lg px-3.5 py-2 w-fit">
-            Historically offered programs – Subject to reopening. Online submissions are enquiries only; admissions are currently closed.
+            Historically offered. Subject to reopening and confirmation.
           </p>
         </div>
 
@@ -137,7 +147,7 @@ export function CoursesPage() {
                       {formatCourseFee(course.monthlyFee)}
                     </p>
                     <p className="text-xs text-slate-500">
-                      {course.duration} · {course.teachingMode === 'both' ? '1:1 & Group' : course.teachingMode}
+                      Subject to reopening · {course.teachingMode === 'both' ? '1:1 & Group' : course.teachingMode}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -148,10 +158,10 @@ export function CoursesPage() {
                       Details
                     </Link>
                     <Link
-                      to="/enquiry"
+                      to={badgeMeta.ctaHref}
                       className="px-3.5 py-2 text-xs font-medium text-[#0B1F3A] border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
                     >
-                      Enquire
+                      {admissionStatus === 'open' ? 'Apply' : 'Enquire'}
                     </Link>
                   </div>
                 </div>

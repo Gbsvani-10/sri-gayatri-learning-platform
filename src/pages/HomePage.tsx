@@ -5,7 +5,12 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { PublicLayout } from '../components/PublicLayout';
 import { SmartImage } from '../components/BrandMark';
 import { useAuth } from '../context/AuthContext';
-import { computeAvailableSeats, getAdmissionBadgeMeta, resolveAdmissionStatus } from '../lib/admissions';
+import {
+  computeAvailableSeats,
+  getAdmissionBadgeMeta,
+  isTeacherProfilePubliclyEligible,
+  resolveAdmissionStatus,
+} from '../lib/admissions';
 import { CATALOG_FALLBACK_COURSES, LEVEL_LABELS, RESPONSIVE_MEDIA, formatCourseFee } from '../lib/constants';
 import { usePageMeta } from '../lib/usePageMeta';
 import type { EducationLevel } from '../lib/types';
@@ -116,10 +121,13 @@ async function fetchPublicTeachersRest(): Promise<PublicTeacherCard[]> {
       structuredQuery: {
         from: [{ collectionId: 'teacherProfilesPublic' }],
         where: {
-          fieldFilter: {
-            field: { fieldPath: 'isPublic' },
-            op: 'EQUAL',
-            value: { booleanValue: true },
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              { fieldFilter: { field: { fieldPath: 'isPublic' }, op: 'EQUAL', value: { booleanValue: true } } },
+              { fieldFilter: { field: { fieldPath: 'approvalStatus' }, op: 'EQUAL', value: { stringValue: 'approved' } } },
+              { fieldFilter: { field: { fieldPath: 'publicationConsent' }, op: 'EQUAL', value: { booleanValue: true } } },
+            ],
           },
         },
         limit: 12,
@@ -135,6 +143,9 @@ async function fetchPublicTeachersRest(): Promise<PublicTeacherCard[]> {
       const parts = r.document!.name.split('/');
       return {
         id: parts[parts.length - 1] || '',
+        isPublic: f.isPublic?.booleanValue === true,
+        approvalStatus: f.approvalStatus?.stringValue || '',
+        publicationConsent: f.publicationConsent?.booleanValue === true,
         displayName: f.displayName?.stringValue || 'Faculty Member',
         photoUrl: f.photoUrl?.stringValue || undefined,
         qualifications: f.qualifications?.stringValue || '',
@@ -144,7 +155,7 @@ async function fetchPublicTeachersRest(): Promise<PublicTeacherCard[]> {
         methodology: f.methodology?.stringValue || '',
       };
     })
-    .filter((t) => t.id.length > 0);
+    .filter((t) => t.id.length > 0 && isTeacherProfilePubliclyEligible(t));
 }
 
 export function HomePage() {
@@ -153,7 +164,7 @@ export function HomePage() {
   const [teachersLoaded, setTeachersLoaded] = useState(false);
 
   const admissionStatus = resolveAdmissionStatus(settings);
-  const badgeMeta = getAdmissionBadgeMeta(admissionStatus);
+  const badgeMeta = getAdmissionBadgeMeta(admissionStatus, Boolean(settings.waitingListEnabled));
   const availableSeats =
     admissionStatus === 'open'
       ? computeAvailableSeats(settings.intakeCapacityTotal, settings.enrolledCount)
@@ -214,12 +225,14 @@ export function HomePage() {
             {/* Dynamic 3-state Operational Notice */}
             <div className="mt-7 p-4 bg-white border border-slate-200 rounded-xl max-w-xl">
               <p className="text-xs font-semibold text-[#0B1F3A] mb-1">
-                {settings.statusLabel}
+                {admissionStatus === 'closed' ? 'Currently Closed' : settings.statusLabel}
                 {' · '}
                 {settings.classesRunning ? 'Classes in session' : 'Classes not currently in session'}
               </p>
               <p className="text-sm text-slate-600 leading-relaxed">
-                {settings.statusMessage}
+                {admissionStatus === 'closed'
+                  ? 'Classes and admissions are not currently active. Reopening has not yet been decided. You can register your interest to receive an update if the centre reopens.'
+                  : settings.statusMessage}
               </p>
             </div>
 
@@ -246,9 +259,10 @@ export function HomePage() {
               <SmartImage
                 asset={RESPONSIVE_MEDIA.heroCampus}
                 priority
-                alt="Sunlit study hall representing Sri Gayatri Tuition Center"
+                alt="Illustrative sunlit study hall representing Sri Gayatri Tuition Center"
                 fallbackTitle="Sri Gayatri Tuition Center Study Hall"
                 className="w-full h-full object-cover"
+                caption="Illustrative educational image — not an actual photograph of the centre."
               />
             </div>
           </div>
@@ -427,8 +441,9 @@ export function HomePage() {
             <div className="h-64 overflow-hidden">
               <SmartImage
                 asset={RESPONSIVE_MEDIA.individualMentorship}
-                alt="One-on-one mathematics mentorship"
+                alt="Illustrative one-on-one mathematics mentorship"
                 fallbackTitle="Individual Mentorship"
+                caption="Illustrative educational image — not an actual photograph of the centre."
               />
             </div>
             <div className="p-6 flex-1 flex flex-col justify-between">
@@ -450,8 +465,9 @@ export function HomePage() {
             <div className="h-64 overflow-hidden">
               <SmartImage
                 asset={RESPONSIVE_MEDIA.groupSeminar}
-                alt="Small group academic seminar"
+                alt="Illustrative small group academic seminar"
                 fallbackTitle="Small Group Seminar"
+                caption="Illustrative educational image — not an actual photograph of the centre."
               />
             </div>
             <div className="p-6 flex-1 flex flex-col justify-between">

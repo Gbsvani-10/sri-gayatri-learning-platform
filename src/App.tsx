@@ -192,9 +192,9 @@ export default function App() {
                     gradeInfo="Classes 6–10"
                     canonicalPath="/programs/school"
                     highlights={[
-                      { num: '01', heading: 'Core Concept Clarity', body: 'Step-by-step mastery of arithmetic, algebra, geometry, and foundational sciences.' },
-                      { num: '02', heading: 'Regular Practice Reviews', body: 'Weekly worksheets and diagnostic check-ins spot learning gaps early.' },
-                      { num: '03', heading: 'Parent Visibility', body: 'Linked parents stay informed on attendance, marks, and assignment progress.' },
+                      { num: '01', heading: 'Core Concept Clarity', body: 'Step-by-step mastery of arithmetic, algebra, geometry, and foundational sciences (historically offered).' },
+                      { num: '02', heading: 'Guided Practice & Reviews', body: 'Proposed future approach: diagnostic check-ins and practice exercises to spot gaps early if reopened.' },
+                      { num: '03', heading: 'Parent Visibility (If Reopened)', body: 'Linked parents would view attendance, marks, and assignment progress through the Parent Portal.' },
                     ]}
                   />
                 }
@@ -206,15 +206,15 @@ export default function App() {
                     kicker="Intermediate Education · Classes 11–12"
                     courseCode="SG-INT-MPC / SG-INT-BIPC"
                     title="Disciplined mentorship for MPC & BiPC learners."
-                    description="Balances thorough board syllabus completion with analytical problem solving, clear derivations, and dedicated doubt-clearing reviews."
+                    description="Historically offered guidance balancing board syllabus understanding with analytical problem solving, derivations, and dedicated doubt clearing in English and Telugu."
                     asset={RESPONSIVE_MEDIA.scienceFoundation}
-                    imageAlt="Mathematics notebook and calculus books"
+                    imageAlt="Illustrative mathematics notebook and calculus books"
                     gradeInfo="Classes 11–12 (MPC & BiPC)"
                     canonicalPath="/programs/intermediate"
                     highlights={[
                       { num: '01', heading: 'MPC Analytical Rigor', body: 'Calculus, vectors, mechanics, electromagnetism, and organic chemistry taught methodically.' },
-                      { num: '02', heading: 'BiPC Conceptual Depth', body: 'Visual, diagram-anchored instruction in Botany, Zoology, Physics, and Chemistry.' },
-                      { num: '03', heading: 'Exam Readiness', body: 'Structured mock papers, grading rubrics, and individual feedback.' },
+                      { num: '02', heading: 'BiPC Conceptual Depth', body: 'Clear, diagram-supported instruction in Botany, Zoology, Physics, and Chemistry.' },
+                      { num: '03', heading: 'Structured Feedback (If Reopened)', body: 'Proposed future approach: review assessments and individual feedback once confirmed.' },
                     ]}
                   />
                 }
@@ -226,15 +226,15 @@ export default function App() {
                     kicker="Undergraduate Education"
                     courseCode="SG-UG-CS"
                     title="University mentorship in sciences, math & computing."
-                    description="Designed for B.Sc., B.Tech., BCA, and degree students seeking clarity in Discrete Mathematics, Linear Algebra, Data Structures, DBMS, and Programming."
+                    description="Historically offered support for degree students seeking clarity across core university subjects, mathematics, and computing concepts (subject to reopening)."
                     asset={RESPONSIVE_MEDIA.groupSeminar}
-                    imageAlt="University students in a small seminar"
+                    imageAlt="Illustrative university students in a small seminar"
                     gradeInfo="B.Sc., B.Tech., BCA & Degree Programs"
                     canonicalPath="/programs/undergraduate"
                     highlights={[
-                      { num: '01', heading: 'Semester Paper Alignment', body: 'Guided sessions mapped directly to university syllabus modules.' },
-                      { num: '02', heading: 'Programming & Logic', body: 'Hands-on code walkthroughs in Python, C, and foundational algorithms.' },
-                      { num: '03', heading: '1:1 or Micro-Batch', body: 'Choose focused individual mentorship or a small collaborative peer group.' },
+                      { num: '01', heading: 'Syllabus Alignment', body: 'Sessions guided by the student’s university syllabus topics and academic goals.' },
+                      { num: '02', heading: 'Concept & Logic Focus', body: 'Step-by-step walkthroughs of foundational mathematics, algorithms, and core papers.' },
+                      { num: '03', heading: '1:1 or Group Format', body: 'Historically offered as individual mentorship or small group tuition.' },
                     ]}
                   />
                 }
@@ -246,15 +246,15 @@ export default function App() {
                     kicker="Postgraduate Education"
                     courseCode="SG-PG-01"
                     title="Focused academic guidance for advanced scholars."
-                    description="Individualized mentorship for M.Sc., MCA, M.Com., and M.A. candidates preparing core theory papers, mathematical proofs, technical seminars, and research writing."
+                    description="Historically offered through M.Tech., supporting postgraduate learners in core theory papers, mathematical proofs, and structured academic study (subject to reopening)."
                     asset={RESPONSIVE_MEDIA.academicLibrary}
-                    imageAlt="Quiet postgraduate reading lounge"
-                    gradeInfo="M.Sc., MCA, M.Com. & M.A."
+                    imageAlt="Illustrative quiet postgraduate reading lounge"
+                    gradeInfo="M.Sc., M.Tech., MCA, M.Com. & M.A."
                     canonicalPath="/programs/postgraduate"
                     highlights={[
-                      { num: '01', heading: 'Advanced Theory Support', body: 'Calm walkthroughs of graduate-level proofs, models, and econometrics.' },
-                      { num: '02', heading: 'Flexible 1:1 Scheduling', body: 'Tailored study hours coordinated directly with faculty mentors.' },
-                      { num: '03', heading: 'Research Clarity', body: 'Structured critique on problem statements, citations, and analytical rigor.' },
+                      { num: '01', heading: 'Advanced Theory Support', body: 'Calm walkthroughs of postgraduate proofs, models, and core concepts.' },
+                      { num: '02', heading: 'Flexible Approach (If Reopened)', body: 'Proposed future scheduling coordinated directly with the Head upon reopening.' },
+                      { num: '03', heading: 'Conceptual Clarity', body: 'Individual attention focused on resolving doubts thoroughly before moving ahead.' },
                     ]}
                   />
                 }
@@ -265,13 +265,13 @@ export default function App() {
                   <TopicShowcasePage
                     kicker="Teaching Methodology"
                     title="A calm, repeatable cycle from doubt to mastery."
-                    description="Every subject follows four clear stages: conceptual introduction, guided examples, independent practice, and faculty review."
+                    description="Historically grounded in individual attention, bilingual English & Telugu explanations, and patient doubt clearing. Digital portal features represent our proposed future platform if reopened."
                     asset={RESPONSIVE_MEDIA.individualMentorship}
-                    imageAlt="Mentor guiding student through proof"
+                    imageAlt="Illustrative mentor guiding student through proof"
                     highlights={[
-                      { num: '01', heading: 'Diagnose First', body: 'Identify prerequisite gaps before layering new chapters.' },
-                      { num: '02', heading: 'Structured Practice', body: 'Balanced assignments focusing on reasoning rather than rote drilling.' },
-                      { num: '03', heading: 'Continuous Feedback', body: 'Timely marks, written comments, and parent progress visibility.' },
+                      { num: '01', heading: 'Diagnose First', body: 'Identify prerequisite gaps patiently before layering new chapters.' },
+                      { num: '02', heading: 'English & Telugu', body: 'Explain ideas naturally in both English and Telugu to deepen comprehension.' },
+                      { num: '03', heading: 'Portal Tracking (If Reopened)', body: 'Proposed future platform: timely marks, notes, and parent visibility inside portals.' },
                     ]}
                   />
                 }
@@ -282,13 +282,13 @@ export default function App() {
                   <TopicShowcasePage
                     kicker="Individual Learning"
                     title="One mentor, one student, completely tailored pacing."
-                    description="Ideal for learners who want undivided attention, customized scheduling, or rapid strengthening of specific chapters."
+                    description="Historically offered for learners seeking undivided attention and rapid strengthening of specific chapters (subject to reopening)."
                     asset={RESPONSIVE_MEDIA.individualMentorship}
-                    imageAlt="Individual mentorship session"
+                    imageAlt="Illustrative individual mentorship session"
                     highlights={[
-                      { num: '01', heading: 'Personal Syllabus Pace', body: 'Spend extra time on tough concepts and move swiftly through strengths.' },
+                      { num: '01', heading: 'Personal Syllabus Pace', body: 'Spend extra time on tough concepts and move steadily through strengths.' },
                       { num: '02', heading: 'Private Doubt Space', body: 'Students ask questions freely without hesitation.' },
-                      { num: '03', heading: 'Session Transparency', body: 'Every completed class is logged inside the portal.' },
+                      { num: '03', heading: 'Session Logging (If Reopened)', body: 'Proposed future platform: completed classes tracked inside the portal.' },
                     ]}
                   />
                 }
@@ -299,13 +299,13 @@ export default function App() {
                   <TopicShowcasePage
                     kicker="Group Learning"
                     title="Small seminar batches built for active discussion."
-                    description="Limited-size batches preserve individual accountability while letting students learn from peer questions and collaborative problem solving."
+                    description="Historically offered in small groups to preserve individual accountability while letting learners benefit from peer questions (subject to reopening)."
                     asset={RESPONSIVE_MEDIA.groupSeminar}
-                    imageAlt="Small seminar batch around wooden table"
+                    imageAlt="Illustrative small seminar batch around wooden table"
                     highlights={[
-                      { num: '01', heading: 'Small Table Size', body: 'Intimate batches where every learner participates directly.' },
-                      { num: '02', heading: 'Structured Timetables', body: 'Predictable weekly sessions and assessment milestones.' },
-                      { num: '03', heading: 'Peer Reasoning', body: 'Explaining concepts aloud deepens long-term retention.' },
+                      { num: '01', heading: 'Focused Group Size', body: 'Small groups where learners receive genuine attention.' },
+                      { num: '02', heading: 'Schedules Subject to Reopening', body: 'Batch timings and calendars will only be published if operations resume.' },
+                      { num: '03', heading: 'Peer Reasoning', body: 'Discussing concepts together deepens understanding and confidence.' },
                     ]}
                   />
                 }
@@ -316,13 +316,13 @@ export default function App() {
                   <TopicShowcasePage
                     kicker="Doubt Clearing"
                     title="Resolve every question before it becomes a gap."
-                    description="Regular faculty review windows paired with our private Gemini AI learning assistant in English and Telugu for step-by-step explanations."
+                    description="Doubt clearing was a core historical speciality of Sri Gayatri Tuition Center. Optional digital AI study assistance is prepared as a proposed feature for approved portal members if reopened."
                     asset={RESPONSIVE_MEDIA.scienceFoundation}
-                    imageAlt="Study tools and open mathematics notebook"
+                    imageAlt="Illustrative study tools and open mathematics notebook"
                     highlights={[
-                      { num: '01', heading: 'Faculty Review Hours', body: 'Bring textbook problems, lab doubts, or exam mistakes directly to mentors.' },
-                      { num: '02', heading: 'AI Study Support', body: 'Approved students get step-by-step hints and practice checks anytime.' },
-                      { num: '03', heading: 'English & Telugu', body: 'Clear conceptual phrasing tailored to the learner’s comfort.' },
+                      { num: '01', heading: 'Patient Doubt Clearing', body: 'Historically the centre’s speciality: resolving questions before progressing.' },
+                      { num: '02', heading: 'Optional AI Support (If Reopened)', body: 'Proposed future tool for approved portal users seeking step-by-step revision hints.' },
+                      { num: '03', heading: 'English & Telugu', body: 'Clear conceptual phrasing tailored to each learner’s comfort.' },
                     ]}
                   />
                 }
