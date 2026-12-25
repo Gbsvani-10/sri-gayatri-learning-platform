@@ -1,6 +1,12 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type EducationLevel = 'school' | 'intermediate' | 'undergraduate' | 'postgraduate';
+export type EducationLevel =
+  | 'kindergarten'
+  | 'primary'
+  | 'school'
+  | 'intermediate'
+  | 'undergraduate'
+  | 'postgraduate';
 export type UserRole = 'pending' | 'student' | 'teacher' | 'parent' | 'admin' | 'head';
 export type RequestedRole = 'student' | 'teacher' | 'parent' | 'head';
 export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'suspended';

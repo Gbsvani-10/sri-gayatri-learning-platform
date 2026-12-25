@@ -30,10 +30,17 @@ import { AiAssistantPanel } from '../../components/AiAssistantPanel';
 import { ReceiptModal } from '../../components/ReceiptModal';
 import { useAuth } from '../../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { formatINR, formatTimestampDate, generateReceiptNumber } from '../../lib/constants';
+import {
+  EDUCATION_LEVEL_ORDER,
+  LEVEL_LABELS,
+  formatINR,
+  formatTimestampDate,
+  generateReceiptNumber,
+} from '../../lib/constants';
 import type {
   AssignmentRecord,
   AttendanceRecord,
+  EducationLevel,
   EnrollmentRecord,
   FeeAccountRecord,
   FeePaymentRecord,
@@ -62,7 +69,12 @@ export function StudentPortal() {
 
   const [submitDraft, setSubmitDraft] = useState<Record<string, string>>({});
   const [payForm, setPayForm] = useState({ feeAccountId: '', amount: '', method: 'upi' as 'upi' | 'cash' | 'bank_transfer', referenceId: '' });
-  const [profileForm, setProfileForm] = useState({ displayName: profile?.displayName || '', phone: profile?.phone || '', bio: profile?.bio || '' });
+  const [profileForm, setProfileForm] = useState({
+    displayName: profile?.displayName || '',
+    phone: profile?.phone || '',
+    educationLevel: (profile?.educationLevel as EducationLevel | undefined) || 'school',
+    bio: profile?.bio || '',
+  });
   const [rzNotice, setRzNotice] = useState('');
 
   const showToast = (msg: string) => {
@@ -217,6 +229,7 @@ export function StudentPortal() {
     await updateDoc(doc(db, 'profiles', user.uid), {
       displayName: profileForm.displayName.trim(),
       phone: profileForm.phone.trim(),
+      educationLevel: profileForm.educationLevel,
       bio: profileForm.bio.trim(),
       updatedAt: serverTimestamp(),
     });
@@ -249,6 +262,11 @@ export function StudentPortal() {
                 <h2 className="font-display text-2xl sm:text-3xl font-semibold">
                   {profile?.displayName || 'Student'}
                 </h2>
+                {profile?.educationLevel && profile.educationLevel in LEVEL_LABELS && (
+                  <p className="text-xs font-medium text-[#C8A24A] mt-1">
+                    {LEVEL_LABELS[profile.educationLevel as EducationLevel]}
+                  </p>
+                )}
                 <p className="text-sm text-slate-300 mt-1.5">
                   Review your enrolled classes, assignments, examination marks, fee receipts, and guided AI study assistant.
                 </p>
@@ -571,6 +589,19 @@ export function StudentPortal() {
               <div>
                 <label className="block text-xs text-slate-600 mb-1">Phone</label>
                 <input value={profileForm.phone} onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })} className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2" />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1" htmlFor="stu-lvl">Education Level</label>
+                <select
+                  id="stu-lvl"
+                  value={profileForm.educationLevel}
+                  onChange={(e) => setProfileForm({ ...profileForm, educationLevel: e.target.value as EducationLevel })}
+                  className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white"
+                >
+                  {EDUCATION_LEVEL_ORDER.map((lvl) => (
+                    <option key={lvl} value={lvl}>{LEVEL_LABELS[lvl]}</option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="block text-xs text-slate-600 mb-1">Learning Goals / Notes</label>

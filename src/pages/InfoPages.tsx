@@ -24,10 +24,10 @@ export function AboutPage() {
               Built on patient teaching and genuine academic care.
             </h1>
             <p className="mt-5 text-base text-slate-600 leading-relaxed">
-              Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh to replace hurried exam coaching with calm, attentive mentorship. Across school, intermediate, undergraduate, and postgraduate studies, our focus centered on clear concepts, regular practice, and honest feedback.
+              Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh to replace hurried exam coaching with calm, attentive mentorship. Across kindergarten (LKG–UKG), primary (Classes 1–5), school (Classes 6–10), intermediate, undergraduate, and postgraduate studies, our focus centered on clear concepts, regular practice, and honest feedback.
             </p>
             <p className="mt-4 text-base text-slate-600 leading-relaxed">
-              The centre is not currently operating, and reopening has not yet been decided. This platform preserves our structured portal workflow for students, faculty, parents, and centre leadership should operations resume, and welcomes enquiries online.
+              The centre is not currently operating, admissions are closed, and reopening has not yet been decided. Historically offered programs – Subject to reopening. This platform preserves our structured portal workflow for students, faculty, parents, and centre leadership should operations resume, and welcomes enquiries online.
             </p>
           </div>
           <div className="lg:col-span-6">
@@ -75,6 +75,12 @@ interface TopicPageProps {
   description: string;
   asset: ResponsiveImageAsset;
   imageAlt: string;
+  courseCode?: string;
+  gradeInfo?: string;
+  subjects?: string[];
+  objectives?: string[];
+  methodology?: string[];
+  canonicalPath?: string;
   highlights: Array<{ num: string; heading: string; body: string }>;
 }
 
@@ -84,11 +90,18 @@ export function TopicShowcasePage({
   description,
   asset,
   imageAlt,
+  courseCode,
+  gradeInfo,
+  subjects,
+  objectives,
+  methodology,
+  canonicalPath,
   highlights,
 }: TopicPageProps) {
   usePageMeta({
     title: `${title} | Sri Gayatri Tuition Center`,
     description,
+    canonicalPath,
   });
 
   return (
@@ -96,11 +109,23 @@ export function TopicShowcasePage({
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-14 space-y-14">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-center">
-            <p className="text-xs font-medium text-[#8A6A1E] mb-2">{kicker}</p>
+            <p className="text-xs font-medium text-[#8A6A1E] mb-2">
+              {kicker}
+              {courseCode ? ` · ${courseCode}` : ''}
+            </p>
             <h1 className="font-display text-4xl font-semibold text-[#0B1F3A] [text-wrap:balance]">
               {title}
             </h1>
             <p className="mt-5 text-base text-slate-600 leading-relaxed">{description}</p>
+            <div className="mt-5 p-3.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-600 leading-relaxed">
+              <strong className="text-[#0B1F3A]">Historically offered programs – Subject to reopening.</strong>{' '}
+              Admissions are currently closed. Enquiries submitted online are for future updates only.
+            </div>
+            {gradeInfo && (
+              <p className="mt-4 text-sm text-slate-700">
+                <span className="font-semibold text-[#0B1F3A]">Level / Grades:</span> {gradeInfo}
+              </p>
+            )}
             <div className="mt-7 flex flex-wrap gap-3">
               <Link
                 to="/enquiry"
@@ -113,7 +138,7 @@ export function TopicShowcasePage({
                 to="/courses"
                 className="inline-flex items-center px-5 py-2.5 text-sm font-medium text-[#0B1F3A] border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
               >
-                View Courses
+                View All Courses
               </Link>
             </div>
           </div>
@@ -123,6 +148,47 @@ export function TopicShowcasePage({
             </div>
           </div>
         </div>
+
+        {(subjects?.length || objectives?.length || methodology?.length) ? (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 pt-8 border-t border-slate-200">
+            {subjects && subjects.length > 0 && (
+              <section className="bg-white border border-slate-200 rounded-xl p-6">
+                <h2 className="font-display text-lg font-semibold text-[#0B1F3A] mb-3">
+                  Subjects &amp; Areas Covered
+                </h2>
+                <ul className="space-y-2 text-sm text-slate-600 list-disc pl-5">
+                  {subjects.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {objectives && objectives.length > 0 && (
+              <section className="bg-white border border-slate-200 rounded-xl p-6">
+                <h2 className="font-display text-lg font-semibold text-[#0B1F3A] mb-3">
+                  Learning Objectives
+                </h2>
+                <ul className="space-y-2 text-sm text-slate-600 list-disc pl-5">
+                  {objectives.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {methodology && methodology.length > 0 && (
+              <section className="bg-white border border-slate-200 rounded-xl p-6">
+                <h2 className="font-display text-lg font-semibold text-[#0B1F3A] mb-3">
+                  Teaching Methodology
+                </h2>
+                <ul className="space-y-2 text-sm text-slate-600 list-disc pl-5">
+                  {methodology.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </div>
+        ) : null}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-8 border-t border-slate-200">
           {highlights.map((h) => (

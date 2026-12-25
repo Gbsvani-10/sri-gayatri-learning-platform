@@ -36,6 +36,7 @@ import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   CATALOG_FALLBACK_COURSES,
   DEFAULT_CENTRE_SETTINGS,
+  EDUCATION_LEVEL_ORDER,
   formatINR,
   formatTimestampDate,
   generateReceiptNumber,
@@ -83,8 +84,8 @@ export function HeadPortal() {
     teachingMode: 'both' as 'individual' | 'group' | 'both',
     summary: '',
     subjects: '',
-    monthlyFee: 3000,
-    duration: '10 Months',
+    monthlyFee: 0,
+    duration: 'Subject to reopening',
   });
   const [classForm, setClassForm] = useState({
     name: '',
@@ -249,7 +250,14 @@ export function HeadPortal() {
   };
 
   const handleSeedCatalogCourses = async () => {
+    const existingIds = new Set(courses.map((c) => c.id));
+    const existingCodes = new Set(courses.map((c) => c.code.trim().toUpperCase()));
+    let added = 0;
+
     for (const c of CATALOG_FALLBACK_COURSES) {
+      if (existingIds.has(c.id) || existingCodes.has(c.code.trim().toUpperCase())) {
+        continue;
+      }
       await setDoc(doc(db, 'courses', c.id), {
         code: c.code,
         title: c.title,
@@ -262,9 +270,15 @@ export function HeadPortal() {
         isActive: true,
         createdAt: serverTimestamp(),
       });
+      added += 1;
     }
-    await logAction('seed_courses', 'courses', 'catalog', 'Initialized 5 standard curriculum courses');
-    showToast('Default course catalog saved to database.');
+
+    if (added > 0) {
+      await logAction('seed_courses', 'courses', 'catalog', `Added ${added} missing standard catalog course(s) (7-course catalog)`);
+      showToast(`Added ${added} missing course(s). Existing records were preserved.`);
+    } else {
+      showToast('All 7 standard curriculum courses are already present.');
+    }
     await loadAll();
   };
 
@@ -295,8 +309,8 @@ export function HeadPortal() {
       teachingMode: 'both',
       summary: '',
       subjects: '',
-      monthlyFee: 3000,
-      duration: '10 Months',
+      monthlyFee: 0,
+      duration: 'Subject to reopening',
     });
     showToast('Course created successfully.');
     await loadAll();
@@ -678,29 +692,31 @@ export function HeadPortal() {
             <div className="space-y-6">
               <div className="bg-white border border-slate-200 rounded-xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
-                  <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Create Course</h2>
-                  {courses.length === 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void handleSeedCatalogCourses()}
-                      className="px-4 py-2 text-xs font-medium border border-[#C8A24A] text-[#0B1F3A] rounded-lg hover:bg-[#F8F0DC] cursor-pointer"
-                    >
-                      Load Standard 5-Course Catalog
-                    </button>
-                  )}
+                  <div>
+                    <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Create Course</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Historically offered programs – Subject to reopening. Sync adds only missing standard courses without overwriting existing records.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleSeedCatalogCourses()}
+                    className="px-4 py-2 text-xs font-medium border border-[#C8A24A] text-[#0B1F3A] rounded-lg hover:bg-[#F8F0DC] cursor-pointer"
+                  >
+                    Sync Standard 7-Course Catalog
+                  </button>
                 </div>
                 <form onSubmit={(e) => void handleCreateCourse(e)} className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <input required placeholder="Course Code (e.g. SG-INT-MPC)" value={courseForm.code} onChange={(e) => setCourseForm({ ...courseForm, code: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  <input required placeholder="Course Code (e.g. SG-KG-01)" value={courseForm.code} onChange={(e) => setCourseForm({ ...courseForm, code: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
                   <input required placeholder="Course Title" value={courseForm.title} onChange={(e) => setCourseForm({ ...courseForm, title: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
                   <select value={courseForm.level} onChange={(e) => setCourseForm({ ...courseForm, level: e.target.value as EducationLevel })} className="text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white">
-                    <option value="school">School</option>
-                    <option value="intermediate">Intermediate</option>
-                    <option value="undergraduate">Undergraduate</option>
-                    <option value="postgraduate">Postgraduate</option>
+                    {EDUCATION_LEVEL_ORDER.map((lvl) => (
+                      <option key={lvl} value={lvl}>{LEVEL_LABELS[lvl]}</option>
+                    ))}
                   </select>
                   <input placeholder="Subjects (comma separated)" value={courseForm.subjects} onChange={(e) => setCourseForm({ ...courseForm, subjects: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                  <input type="number" min={0} placeholder="Monthly Fee (INR)" value={courseForm.monthlyFee} onChange={(e) => setCourseForm({ ...courseForm, monthlyFee: Number(e.target.value) })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
-                  <input placeholder="Duration (e.g. 10 Months)" value={courseForm.duration} onChange={(e) => setCourseForm({ ...courseForm, duration: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  <input type="number" min={0} placeholder="Monthly Fee (0 = Upon enquiry)" value={courseForm.monthlyFee} onChange={(e) => setCourseForm({ ...courseForm, monthlyFee: Number(e.target.value) })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
+                  <input placeholder="Duration (e.g. Subject to reopening)" value={courseForm.duration} onChange={(e) => setCourseForm({ ...courseForm, duration: e.target.value })} className="text-sm border border-slate-300 rounded-lg px-3 py-2" />
                   <input required placeholder="Brief summary" value={courseForm.summary} onChange={(e) => setCourseForm({ ...courseForm, summary: e.target.value })} className="md:col-span-2 text-sm border border-slate-300 rounded-lg px-3 py-2" />
                   <button type="submit" className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg cursor-pointer">
                     <Plus className="w-4 h-4" /> Add Course
@@ -751,7 +767,7 @@ export function HeadPortal() {
                     <p className="text-xs font-semibold text-slate-500 mb-2">Active Classes ({classes.length})</p>
                     <ul className="space-y-1.5 text-xs text-slate-700 max-h-40 overflow-y-auto">
                       {classes.map((c) => (
-                        <li key={c.id}>{c.name} · {c.subject} · {c.teacherName}</li>
+                        <li key={c.id}>{c.name} · {LEVEL_LABELS[c.level]} · {c.subject} · {c.teacherName}</li>
                       ))}
                     </ul>
                   </div>

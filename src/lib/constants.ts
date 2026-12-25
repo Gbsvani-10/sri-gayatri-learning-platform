@@ -103,14 +103,25 @@ export const DEFAULT_CENTRE_SETTINGS: CentreSettings = {
   hours: 'Not currently operating · Online enquiries open',
 };
 
+export const EDUCATION_LEVEL_ORDER: EducationLevel[] = [
+  'kindergarten',
+  'primary',
+  'school',
+  'intermediate',
+  'undergraduate',
+  'postgraduate',
+];
+
 export const LEVEL_LABELS: Record<EducationLevel, string> = {
-  school: 'School Education',
-  intermediate: 'Intermediate Education',
+  kindergarten: 'Kindergarten (LKG–UKG)',
+  primary: 'Primary Education (Classes 1–5)',
+  school: 'School Education (Classes 6–10)',
+  intermediate: 'Intermediate Education (Classes 11–12)',
   undergraduate: 'Undergraduate Education',
   postgraduate: 'Postgraduate Education',
 };
 
-// Unverified sample pricing intentionally set to 0 ("Fee shared upon enquiry / reopening")
+// Unverified sample pricing intentionally set to 0 ("Upon enquiry")
 export const CATALOG_FALLBACK_COURSES: Array<{
   id: string;
   code: string;
@@ -123,9 +134,39 @@ export const CATALOG_FALLBACK_COURSES: Array<{
   duration: string;
 }> = [
   {
+    id: 'kg-foundations',
+    code: 'SG-KG-01',
+    title: 'Kindergarten Education (LKG–UKG)',
+    level: 'kindergarten',
+    teachingMode: 'both',
+    summary:
+      'Early learning foundations supporting LKG and UKG learners through basic English and language development, number recognition, shapes, colours, patterns, activities, and foundational reading and writing readiness with individual attention.',
+    subjects: [
+      'Early Learning Foundations',
+      'Basic English & Language',
+      'Number Recognition & Basic Math',
+      'Shapes, Colours & Patterns',
+      'Reading & Writing Readiness',
+    ],
+    monthlyFee: 0,
+    duration: 'Subject to reopening',
+  },
+  {
+    id: 'pri-foundations',
+    code: 'SG-PRI-01',
+    title: 'Primary Education (Classes 1–5)',
+    level: 'primary',
+    teachingMode: 'both',
+    summary:
+      'Foundational instruction for Classes 1–5 focusing on clear concepts, problem-solving, reading, writing, and communication skills through individual and small-group learning.',
+    subjects: ['Mathematics', 'English', 'Telugu', 'Environmental Studies (EVS)', 'Basic Science'],
+    monthlyFee: 0,
+    duration: 'Subject to reopening',
+  },
+  {
     id: 'sch-foundation',
     code: 'SG-SCH-01',
-    title: 'High School Core Mastery (Classes 6–10)',
+    title: 'School Education (Classes 6–10)',
     level: 'school',
     teachingMode: 'both',
     summary:
@@ -137,7 +178,7 @@ export const CATALOG_FALLBACK_COURSES: Array<{
   {
     id: 'int-mpc',
     code: 'SG-INT-MPC',
-    title: 'Intermediate MPC Academic & Concept Track',
+    title: 'Intermediate MPC',
     level: 'intermediate',
     teachingMode: 'both',
     summary:
@@ -149,7 +190,7 @@ export const CATALOG_FALLBACK_COURSES: Array<{
   {
     id: 'int-bipc',
     code: 'SG-INT-BIPC',
-    title: 'Intermediate BiPC Foundation Track',
+    title: 'Intermediate BiPC',
     level: 'intermediate',
     teachingMode: 'group',
     summary:
@@ -161,7 +202,7 @@ export const CATALOG_FALLBACK_COURSES: Array<{
   {
     id: 'ug-cs-math',
     code: 'SG-UG-CS',
-    title: 'Undergraduate Mathematics & Computer Science',
+    title: 'Undergraduate Education',
     level: 'undergraduate',
     teachingMode: 'individual',
     summary:
@@ -173,7 +214,7 @@ export const CATALOG_FALLBACK_COURSES: Array<{
   {
     id: 'pg-research',
     code: 'SG-PG-01',
-    title: 'Postgraduate Subject Mentorship & Seminar Support',
+    title: 'Postgraduate Education',
     level: 'postgraduate',
     teachingMode: 'individual',
     summary:

@@ -13,7 +13,18 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
 } from '../server/security.ts';
-import { DEFAULT_CENTRE_SETTINGS, CATALOG_FALLBACK_COURSES, formatCourseFee } from '../src/lib/constants.ts';
+import {
+  DEFAULT_CENTRE_SETTINGS,
+  CATALOG_FALLBACK_COURSES,
+  EDUCATION_LEVEL_ORDER,
+  formatCourseFee,
+} from '../src/lib/constants.ts';
+import {
+  evaluatePasswordPolicy,
+  formatFriendlyAuthError,
+  isResetNonEnumeratingCode,
+  isValidEmailFormat,
+} from '../src/lib/authHelpers.ts';
 
 test('safeTimingEqualHex rejects mismatched lengths, empty values, and tampered hex', () => {
   const valid = crypto.createHash('sha256').update('sample').digest('hex');
@@ -190,3 +201,59 @@ test('server.ts mounts raw webhook parser before express.json() and strips clien
   const studentPortal = fs.readFileSync('src/pages/portals/StudentPortal.tsx', 'utf8');
   assert.doesNotMatch(studentPortal, /amountInr:\s*Number/);
 });
+
+test('catalog defines all 6 education levels in exact order, 7 exact course codes, and rules permit kindergarten & primary', () => {
+  assert.deepEqual(EDUCATION_LEVEL_ORDER, [
+    'kindergarten',
+    'primary',
+    'school',
+    'intermediate',
+    'undergraduate',
+    'postgraduate',
+  ]);
+
+  assert.deepEqual(
+    CATALOG_FALLBACK_COURSES.map((c) => c.code),
+    [
+      'SG-KG-01',
+      'SG-PRI-01',
+      'SG-SCH-01',
+      'SG-INT-MPC',
+      'SG-INT-BIPC',
+      'SG-UG-CS',
+      'SG-PG-01',
+    ],
+  );
+
+  const rules = fs.readFileSync('firestore.rules', 'utf8');
+  assert.match(rules, /'kindergarten'/);
+  assert.match(rules, /'primary'/);
+});
+
+test('authHelpers enforces email format, strong password policy, and friendly non-leaking errors', () => {
+  assert.equal(isValidEmailFormat('student@example.com'), true);
+  assert.equal(isValidEmailFormat('bad-email'), false);
+  assert.equal(isValidEmailFormat('missing@domain'), false);
+  assert.equal(isValidEmailFormat(''), false);
+
+  assert.equal(evaluatePasswordPolicy('short1A').valid, false);
+  assert.equal(evaluatePasswordPolicy('alllowercase1').valid, false);
+  assert.equal(evaluatePasswordPolicy('ALLUPPERCASE1').valid, false);
+  assert.equal(evaluatePasswordPolicy('NoNumbersHere').valid, false);
+  assert.equal(evaluatePasswordPolicy('StrongPass1').valid, true);
+
+  assert.match(formatFriendlyAuthError({ code: 'auth/invalid-email' }, 'login'), /valid email/i);
+  assert.match(formatFriendlyAuthError({ code: 'auth/wrong-password' }, 'login'), /incorrect email or password/i);
+  assert.match(formatFriendlyAuthError({ code: 'auth/user-not-found' }, 'login'), /incorrect email or password/i);
+  assert.match(formatFriendlyAuthError({ code: 'auth/email-already-in-use' }, 'signup'), /already exists/i);
+  assert.match(formatFriendlyAuthError({ code: 'auth/weak-password' }, 'signup'), /8 characters/i);
+  assert.match(formatFriendlyAuthError({ code: 'auth/user-disabled' }, 'login'), /disabled/i);
+  assert.match(formatFriendlyAuthError({ code: 'auth/network-request-failed' }, 'login'), /network/i);
+  assert.match(formatFriendlyAuthError({ code: 'auth/operation-not-allowed' }, 'login'), /Firebase Console/i);
+
+  assert.equal(isResetNonEnumeratingCode({ code: 'auth/user-not-found' }), true);
+  assert.equal(isResetNonEnumeratingCode({ code: 'auth/invalid-credential' }), true);
+  assert.equal(isResetNonEnumeratingCode({ code: 'auth/network-request-failed' }), false);
+});
+
+

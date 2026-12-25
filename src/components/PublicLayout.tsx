@@ -14,15 +14,17 @@ const NAV_LINKS = [
 
 export function PublicLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
-  const { settings, user, profile, isAdmin } = useAuth();
+  const { settings, user, emailVerified, profile, isAdmin } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const portalPath = user
-    ? isAdmin
-      ? '/portal/head'
-      : profile?.status === 'approved'
-        ? `/portal/${profile.role}`
-        : '/pending'
+    ? !emailVerified
+      ? '/pending'
+      : isAdmin
+        ? '/portal/head'
+        : profile?.status === 'approved'
+          ? `/portal/${profile.role}`
+          : '/pending'
     : '/get-started';
 
   const ctaLabel = user ? 'Open Portal' : 'Get Started';
@@ -115,10 +117,10 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
               <p className="text-sm text-slate-300 leading-relaxed">
-                Dedicated individual and small-group academic mentorship across school, intermediate, undergraduate, and postgraduate studies.
+                Dedicated individual and small-group academic mentorship across kindergarten, primary, school, intermediate, undergraduate, and postgraduate studies.
               </p>
               <p className="text-xs text-[#C8A24A]">
-                {settings.admissionsOpen ? 'Admissions Open' : 'Admissions Currently Closed'}
+                {settings.admissionsOpen ? 'Admissions Open' : 'Historically offered · Admissions Closed'}
                 {' · '}
                 {settings.academicYear}
               </p>
@@ -127,7 +129,9 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             <div>
               <h3 className="font-display text-sm font-semibold text-white mb-4">Education Levels</h3>
               <ul className="space-y-2.5 text-sm text-slate-300">
-                <li><Link to="/programs/school" className="hover:text-white transition-colors">School Education</Link></li>
+                <li><Link to="/programs/kindergarten" className="hover:text-white transition-colors">Kindergarten (LKG–UKG)</Link></li>
+                <li><Link to="/programs/primary" className="hover:text-white transition-colors">Primary Education (Classes 1–5)</Link></li>
+                <li><Link to="/programs/school" className="hover:text-white transition-colors">School Education (Classes 6–10)</Link></li>
                 <li><Link to="/programs/intermediate" className="hover:text-white transition-colors">Intermediate Education</Link></li>
                 <li><Link to="/programs/undergraduate" className="hover:text-white transition-colors">Undergraduate Education</Link></li>
                 <li><Link to="/programs/postgraduate" className="hover:text-white transition-colors">Postgraduate Education</Link></li>

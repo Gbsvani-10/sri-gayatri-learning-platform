@@ -2,10 +2,12 @@ import React, { createContext, useContext, useEffect, useState, useCallback, use
 import type { User } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { BOOTSTRAPPED_HEAD_EMAIL, DEFAULT_CENTRE_SETTINGS } from '../lib/constants';
+import { isResetNonEnumeratingCode } from '../lib/authHelpers';
 import type { CentreSettings, RequestedRole, UserProfile } from '../lib/types';
 
 interface AuthContextValue {
   user: User | null;
+  emailVerified: boolean;
   profile: UserProfile | null;
   isAdmin: boolean;
   isHead: boolean;
@@ -16,7 +18,7 @@ interface AuthContextValue {
   refreshSettings: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   signInWithGoogle: (intendedRole?: RequestedRole, displayNameOverride?: string) => Promise<void>;
-  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signInWithEmail: (email: string, password: string, rememberMe?: boolean) => Promise<void>;
   registerWithEmail: (params: {
     email: string;
     password: string;
@@ -24,7 +26,8 @@ interface AuthContextValue {
     phone: string;
     educationLevel: string;
     requestedRole: Exclude<RequestedRole, 'head'>;
-  }) => Promise<void>;
+  }) => Promise<{ verificationEmailSent: boolean }>;
+  resendVerificationEmail: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
   getIdToken: () => Promise<string | null>;
@@ -121,6 +124,7 @@ function pathRequiresAuth(pathname: string): boolean {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [emailVerified, setEmailVerified] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isAdminFlag, setIsAdminFlag] = useState(false);
   const [authReady, setAuthReady] = useState(false);
@@ -131,7 +135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const unsubRef = useRef<(() => void) | null>(null);
 
   const isBootstrappedHead =
-    Boolean(user?.email && user.emailVerified && user.email.toLowerCase() === BOOTSTRAPPED_HEAD_EMAIL.toLowerCase());
+    Boolean(user?.email && emailVerified && user.email.toLowerCase() === BOOTSTRAPPED_HEAD_EMAIL.toLowerCase());
 
   const refreshSettings = useCallback(async () => {
     try {
@@ -174,6 +178,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const { fb, authMod } = await loadFirebaseModules();
       unsubRef.current = authMod.onAuthStateChanged(fb.auth, (firebaseUser) => {
         setUser(firebaseUser);
+        setEmailVerified(Boolean(firebaseUser?.emailVerified));
         safeSetSessionHint(Boolean(firebaseUser));
         void loadUserProfile(firebaseUser).finally(() => {
           setAuthReady(true);
@@ -188,8 +193,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshProfile = useCallback(async () => {
     await ensureAuthInitialized();
-    await loadUserProfile(user);
-  }, [ensureAuthInitialized, loadUserProfile, user]);
+    const { fb, authMod } = await loadFirebaseModules();
+    const current = fb.auth.currentUser;
+    if (!current) {
+      setUser(null);
+      setEmailVerified(false);
+      setProfile(null);
+      setIsAdminFlag(false);
+      return;
+    }
+    const wasVerified = current.emailVerified;
+    try {
+      await authMod.reload(current);
+      if (!wasVerified && current.emailVerified) {
+        // Refresh the ID token so Firestore security rules immediately see email_verified: true
+        await current.getIdToken(true);
+      }
+    } catch {
+      // Fall back to existing auth state if offline
+    }
+    const refreshed = fb.auth.currentUser;
+    setUser(refreshed);
+    setEmailVerified(Boolean(refreshed?.emailVerified));
+    await loadUserProfile(refreshed);
+  }, [ensureAuthInitialized, loadUserProfile]);
 
   useEffect(() => {
     const pathname = window.location.pathname;
@@ -296,15 +323,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithGoogle = async (intendedRole: RequestedRole = 'student', displayNameOverride?: string) => {
     await ensureAuthInitialized();
     const { fb, authMod } = await loadFirebaseModules();
+    await authMod.setPersistence(fb.auth, authMod.browserLocalPersistence).catch(() => undefined);
     const result = await authMod.signInWithPopup(fb.auth, fb.googleProvider);
+    setEmailVerified(Boolean(result.user.emailVerified));
     safeSetSessionHint(true);
     await ensureProfileRecord(result.user, intendedRole, { displayName: displayNameOverride });
   };
 
-  const signInWithEmail = async (email: string, password: string) => {
+  const signInWithEmail = async (email: string, password: string, rememberMe: boolean = true) => {
     await ensureAuthInitialized();
     const { fb, authMod } = await loadFirebaseModules();
+    await authMod.setPersistence(
+      fb.auth,
+      rememberMe ? authMod.browserLocalPersistence : authMod.browserSessionPersistence,
+    );
     const result = await authMod.signInWithEmailAndPassword(fb.auth, email.trim(), password);
+    setEmailVerified(Boolean(result.user.emailVerified));
     safeSetSessionHint(true);
     await loadUserProfile(result.user);
   };
@@ -316,13 +350,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     phone: string;
     educationLevel: string;
     requestedRole: Exclude<RequestedRole, 'head'>;
-  }) => {
+  }): Promise<{ verificationEmailSent: boolean }> => {
     await ensureAuthInitialized();
     const { fb, authMod, fsMod } = await loadFirebaseModules();
+    await authMod.setPersistence(fb.auth, authMod.browserLocalPersistence).catch(() => undefined);
     const cred = await authMod.createUserWithEmailAndPassword(fb.auth, params.email.trim(), params.password);
+    setEmailVerified(Boolean(cred.user.emailVerified));
     safeSetSessionHint(true);
     await authMod.updateProfile(cred.user, { displayName: params.displayName.trim() });
-    await authMod.sendEmailVerification(cred.user).catch(() => undefined);
+
+    let verificationEmailSent = false;
+    try {
+      await authMod.sendEmailVerification(cred.user);
+      verificationEmailSent = true;
+    } catch {
+      verificationEmailSent = false;
+    }
+
     await ensureProfileRecord(cred.user, params.requestedRole, {
       displayName: params.displayName.trim(),
       phone: params.phone.trim(),
@@ -338,20 +382,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         createdAt: fsMod.serverTimestamp(),
       });
     } catch {
-      // Non-fatal if teacher/admin rule restricts self-notification prior to approval
+      // Non-fatal: Firestore rules restrict notification creation to admins/approved teachers
     }
+    return { verificationEmailSent };
+  };
+
+  const resendVerificationEmail = async () => {
+    await ensureAuthInitialized();
+    const { fb, authMod } = await loadFirebaseModules();
+    const current = fb.auth.currentUser;
+    if (!current) {
+      throw new Error('Please sign in first to resend the verification email.');
+    }
+    await authMod.sendEmailVerification(current);
   };
 
   const resetPassword = async (email: string) => {
     await ensureAuthInitialized();
     const { fb, authMod } = await loadFirebaseModules();
-    await authMod.sendPasswordResetEmail(fb.auth, email.trim());
+    try {
+      await authMod.sendPasswordResetEmail(fb.auth, email.trim());
+    } catch (err) {
+      // Never leak whether an email address is registered
+      if (isResetNonEnumeratingCode(err)) {
+        return;
+      }
+      throw err;
+    }
   };
 
   const signOut = async () => {
     const { fb, authMod } = await loadFirebaseModules();
     await authMod.signOut(fb.auth);
     safeSetSessionHint(false);
+    setEmailVerified(false);
     setProfile(null);
     setIsAdminFlag(false);
   };
@@ -362,13 +426,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return fb.auth.currentUser.getIdToken();
   };
 
-  const isHead = isBootstrappedHead || profile?.role === 'head';
-  const isAdmin = isBootstrappedHead || isAdminFlag || profile?.role === 'admin' || profile?.role === 'head';
+  const isHead = isBootstrappedHead || (emailVerified && profile?.role === 'head');
+  const isAdmin =
+    isBootstrappedHead ||
+    (emailVerified && (isAdminFlag || profile?.role === 'admin' || profile?.role === 'head'));
 
   return (
     <AuthContext.Provider
       value={{
         user,
+        emailVerified,
         profile,
         isAdmin,
         isHead,
@@ -381,6 +448,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signInWithGoogle,
         signInWithEmail,
         registerWithEmail,
+        resendVerificationEmail,
         resetPassword,
         signOut,
         getIdToken,

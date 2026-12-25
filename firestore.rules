@@ -119,7 +119,7 @@ service cloud.firestore {
         isNonEmptyStr(d.fullName, 120) && d.fullName.size() >= 2 &&
         isNonEmptyStr(d.email, 180) &&
         isNonEmptyStr(d.phone, 30) &&
-        d.educationLevel in ['school', 'intermediate', 'undergraduate', 'postgraduate'] &&
+        d.educationLevel in ['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate'] &&
         isNonEmptyStr(d.subject, 140) &&
         isNonEmptyStr(d.message, 1200) &&
         d.status in ['new', 'contacted', 'closed'] &&
@@ -147,7 +147,7 @@ service cloud.firestore {
         d.keys().hasOnly(['title', 'code', 'level', 'teachingMode', 'summary', 'subjects', 'monthlyFee', 'duration', 'isActive', 'createdAt']) &&
         isNonEmptyStr(d.title, 140) &&
         isNonEmptyStr(d.code, 40) &&
-        d.level in ['school', 'intermediate', 'undergraduate', 'postgraduate'] &&
+        d.level in ['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate'] &&
         d.teachingMode in ['individual', 'group', 'both'] &&
         isNonEmptyStr(d.summary, 600) &&
         d.subjects is list && d.subjects.size() <= 16 &&
@@ -165,7 +165,7 @@ service cloud.firestore {
         isValidId(d.courseId) &&
         isNonEmptyStr(d.courseTitle, 140) &&
         isNonEmptyStr(d.subject, 100) &&
-        d.level in ['school', 'intermediate', 'undergraduate', 'postgraduate'] &&
+        d.level in ['kindergarten', 'primary', 'school', 'intermediate', 'undergraduate', 'postgraduate'] &&
         isNonEmptyStr(d.teacherId, 128) &&
         isNonEmptyStr(d.teacherName, 120) &&
         d.mode in ['individual', 'group'] &&

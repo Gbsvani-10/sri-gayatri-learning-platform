@@ -337,7 +337,7 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
   const langRule =
     language === 'te'
       ? 'Respond primarily in clear, natural Telugu (with standard English mathematical/scientific terms in parentheses where helpful).'
-      : 'Respond in crisp, clear, encouraging English suitable for Indian school, intermediate, undergraduate, and postgraduate learners.';
+      : 'Respond in crisp, clear, encouraging English suitable for Indian kindergarten, primary, school, intermediate, undergraduate, and postgraduate learners.';
 
   const roleInstruction =
     effectiveRole === 'teacher' || effectiveRole === 'head' || effectiveRole === 'admin'

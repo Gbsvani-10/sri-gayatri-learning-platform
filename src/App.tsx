@@ -47,7 +47,7 @@ function ProtectedPortal({
   title: string;
   children: React.ReactNode;
 }) {
-  const { user, profile, isAdmin, authReady, profileLoading, ensureAuthInitialized } = useAuth();
+  const { user, emailVerified, profile, isAdmin, authReady, profileLoading, ensureAuthInitialized } = useAuth();
 
   useEffect(() => {
     void ensureAuthInitialized();
@@ -63,6 +63,10 @@ function ProtectedPortal({
 
   if (!user) {
     return <Navigate to={`/login/${allowedRole}`} replace />;
+  }
+
+  if (!emailVerified) {
+    return <Navigate to="/pending" replace />;
   }
 
   if (allowedRole === 'head') {
@@ -96,14 +100,95 @@ export default function App() {
               <Route path="/get-started" element={<GetStartedPage />} />
 
               <Route
+                path="/programs/kindergarten"
+                element={
+                  <TopicShowcasePage
+                    kicker="Kindergarten Education"
+                    courseCode="SG-KG-01"
+                    title="Gentle early learning foundations for LKG and UKG."
+                    description="Historically offered early childhood guidance focused on curiosity, basic English and language development, number recognition, shapes, colours, patterns, and reading and writing readiness in a calm, supportive setting."
+                    asset={RESPONSIVE_MEDIA.individualMentorship}
+                    imageAlt="Calm individual early learning guidance session"
+                    gradeInfo="LKG and UKG (age eligibility not specified; discussed upon enquiry if operations resume)"
+                    canonicalPath="/programs/kindergarten"
+                    subjects={[
+                      'Early learning foundations',
+                      'Basic English and language development',
+                      'Number recognition and basic mathematics',
+                      'Shapes, colours, patterns, and activities',
+                      'Foundational reading and writing readiness',
+                    ]}
+                    objectives={[
+                      'Build comfort with spoken English, listening, and early vocabulary.',
+                      'Develop confident number sense, counting, and pattern recognition.',
+                      'Encourage fine-motor control and readiness for early reading and writing.',
+                      'Nurture curiosity and positive learning habits without pressure.',
+                    ]}
+                    methodology={[
+                      'Individual attention paced to each young learner.',
+                      'Activity-based learning using shapes, colours, patterns, and repetition.',
+                      'Age-appropriate, patient guidance encouraging questions and confidence.',
+                      'Clear parent communication regarding foundational progress.',
+                    ]}
+                    highlights={[
+                      { num: '01', heading: 'LKG & UKG Focus', body: 'Structured early foundations preparing young learners gently for primary school.' },
+                      { num: '02', heading: 'Individual Attention', body: 'Every child learns at a comfortable pace with attentive one-on-one support.' },
+                      { num: '03', heading: 'Activity-Led Readiness', body: 'Shapes, colours, patterns, phonics, and basic numbers reinforced naturally.' },
+                    ]}
+                  />
+                }
+              />
+              <Route
+                path="/programs/primary"
+                element={
+                  <TopicShowcasePage
+                    kicker="Primary Education"
+                    courseCode="SG-PRI-01"
+                    title="Strong foundational skills across Classes 1–5."
+                    description="Historically offered primary-level instruction supporting steady conceptual growth in Mathematics, English, Telugu, Environmental Studies (EVS), and Basic Science through individual and small-group learning."
+                    asset={RESPONSIVE_MEDIA.academicLibrary}
+                    imageAlt="Study desk and reference books supporting primary learners"
+                    gradeInfo="Classes 1–5 (CBSE, ICSE, and State Board learners supported historically)"
+                    canonicalPath="/programs/primary"
+                    subjects={[
+                      'Mathematics',
+                      'English',
+                      'Telugu',
+                      'Environmental Studies (EVS)',
+                      'Basic Science',
+                    ]}
+                    objectives={[
+                      'Establish clear understanding of arithmetic operations and everyday problem-solving.',
+                      'Strengthen reading comprehension, writing clarity, and communication in English and Telugu.',
+                      'Cultivate observation and curiosity through EVS and Basic Science concepts.',
+                      'Build disciplined homework and revision routines early.',
+                    ]}
+                    methodology={[
+                      'Individual and small-group learning options matched to student needs.',
+                      'Concept-first explanations paired with guided practice and regular review.',
+                      'Balanced attention to language fluency, numeracy, and written expression.',
+                      'Supportive feedback shared with linked parents through the Parent Portal.',
+                    ]}
+                    highlights={[
+                      { num: '01', heading: 'Core Subjects Covered', body: 'Mathematics, English, Telugu, Environmental Studies (EVS), and Basic Science.' },
+                      { num: '02', heading: 'Language & Numeracy', body: 'Reading, writing, communication, and foundational problem-solving taught clearly.' },
+                      { num: '03', heading: 'Small-Group & 1:1', body: 'Calm individual attention or intimate small-group sessions when operating.' },
+                    ]}
+                  />
+                }
+              />
+              <Route
                 path="/programs/school"
                 element={
                   <TopicShowcasePage
                     kicker="School Education · Classes 6–10"
+                    courseCode="SG-SCH-01"
                     title="Strong fundamentals before high-stakes board years."
                     description="Structured concept lessons in Mathematics, Physical Science, Biology, and English across CBSE, ICSE, and State Board curricula (available subject to centre reopening)."
                     asset={RESPONSIVE_MEDIA.heroCampus}
                     imageAlt="School students studying quietly in sunlit hall"
+                    gradeInfo="Classes 6–10"
+                    canonicalPath="/programs/school"
                     highlights={[
                       { num: '01', heading: 'Core Concept Clarity', body: 'Step-by-step mastery of arithmetic, algebra, geometry, and foundational sciences.' },
                       { num: '02', heading: 'Regular Practice Reviews', body: 'Weekly worksheets and diagnostic check-ins spot learning gaps early.' },
@@ -117,10 +202,13 @@ export default function App() {
                 element={
                   <TopicShowcasePage
                     kicker="Intermediate Education · Classes 11–12"
+                    courseCode="SG-INT-MPC / SG-INT-BIPC"
                     title="Disciplined mentorship for MPC & BiPC learners."
                     description="Balances thorough board syllabus completion with analytical problem solving, clear derivations, and dedicated doubt-clearing reviews."
                     asset={RESPONSIVE_MEDIA.scienceFoundation}
                     imageAlt="Mathematics notebook and calculus books"
+                    gradeInfo="Classes 11–12 (MPC & BiPC)"
+                    canonicalPath="/programs/intermediate"
                     highlights={[
                       { num: '01', heading: 'MPC Analytical Rigor', body: 'Calculus, vectors, mechanics, electromagnetism, and organic chemistry taught methodically.' },
                       { num: '02', heading: 'BiPC Conceptual Depth', body: 'Visual, diagram-anchored instruction in Botany, Zoology, Physics, and Chemistry.' },
@@ -134,10 +222,13 @@ export default function App() {
                 element={
                   <TopicShowcasePage
                     kicker="Undergraduate Education"
+                    courseCode="SG-UG-CS"
                     title="University mentorship in sciences, math & computing."
                     description="Designed for B.Sc., B.Tech., BCA, and degree students seeking clarity in Discrete Mathematics, Linear Algebra, Data Structures, DBMS, and Programming."
                     asset={RESPONSIVE_MEDIA.groupSeminar}
                     imageAlt="University students in a small seminar"
+                    gradeInfo="B.Sc., B.Tech., BCA & Degree Programs"
+                    canonicalPath="/programs/undergraduate"
                     highlights={[
                       { num: '01', heading: 'Semester Paper Alignment', body: 'Guided sessions mapped directly to university syllabus modules.' },
                       { num: '02', heading: 'Programming & Logic', body: 'Hands-on code walkthroughs in Python, C, and foundational algorithms.' },
@@ -151,10 +242,13 @@ export default function App() {
                 element={
                   <TopicShowcasePage
                     kicker="Postgraduate Education"
+                    courseCode="SG-PG-01"
                     title="Focused academic guidance for advanced scholars."
                     description="Individualized mentorship for M.Sc., MCA, M.Com., and M.A. candidates preparing core theory papers, mathematical proofs, technical seminars, and research writing."
                     asset={RESPONSIVE_MEDIA.academicLibrary}
                     imageAlt="Quiet postgraduate reading lounge"
+                    gradeInfo="M.Sc., MCA, M.Com. & M.A."
+                    canonicalPath="/programs/postgraduate"
                     highlights={[
                       { num: '01', heading: 'Advanced Theory Support', body: 'Calm walkthroughs of graduate-level proofs, models, and econometrics.' },
                       { num: '02', heading: 'Flexible 1:1 Scheduling', body: 'Tailored study hours coordinated directly with faculty mentors.' },

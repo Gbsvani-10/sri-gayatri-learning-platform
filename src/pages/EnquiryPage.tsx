@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { PublicLayout } from '../components/PublicLayout';
 import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
+import { EDUCATION_LEVEL_ORDER, LEVEL_LABELS } from '../lib/constants';
 import { usePageMeta } from '../lib/usePageMeta';
 import type { EducationLevel } from '../lib/types';
 
@@ -12,7 +13,14 @@ const enquirySchema = z.object({
   fullName: z.string().trim().min(2, 'Please enter your full name.').max(120),
   email: z.string().trim().email('Please enter a valid email address.').max(180),
   phone: z.string().trim().min(8, 'Please enter a valid phone number.').max(30),
-  educationLevel: z.enum(['school', 'intermediate', 'undergraduate', 'postgraduate']),
+  educationLevel: z.enum([
+    'kindergarten',
+    'primary',
+    'school',
+    'intermediate',
+    'undergraduate',
+    'postgraduate',
+  ]),
   subject: z.string().trim().min(2, 'Please specify the course or subject.').max(140),
   message: z.string().trim().min(8, 'Please include a brief message.').max(1200),
 });
@@ -83,6 +91,9 @@ export function EnquiryPage() {
           </h1>
           <p className="mt-3 text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
             {settings.statusMessage}
+          </p>
+          <p className="mt-3 text-xs font-medium text-[#8A6A1E] bg-[#F8F0DC]/60 border border-[#C8A24A]/40 rounded-lg px-3.5 py-2 w-fit">
+            Historically offered programs – Subject to reopening. Enquiries only — admissions are currently closed.
           </p>
         </div>
 
@@ -161,10 +172,11 @@ export function EnquiryPage() {
                   onChange={(e) => setForm({ ...form, educationLevel: e.target.value as EducationLevel })}
                   className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 bg-white focus:border-[#1D4ED8] focus:outline-none"
                 >
-                  <option value="school">School Education (Classes 6–10)</option>
-                  <option value="intermediate">Intermediate (Classes 11–12)</option>
-                  <option value="undergraduate">Undergraduate (B.Sc., B.Tech., BCA)</option>
-                  <option value="postgraduate">Postgraduate (M.Sc., MCA, M.Com., M.A.)</option>
+                  {EDUCATION_LEVEL_ORDER.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {LEVEL_LABELS[lvl]}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -180,7 +192,7 @@ export function EnquiryPage() {
                 value={form.subject}
                 onChange={(e) => setForm({ ...form, subject: e.target.value })}
                 className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
-                placeholder="e.g., Intermediate MPC Mathematics, Class 10 Science"
+                placeholder="e.g., LKG Early Learning, Class 4 Telugu & Math, Intermediate MPC"
               />
             </div>
 

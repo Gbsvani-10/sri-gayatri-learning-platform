@@ -22,12 +22,15 @@ interface AiAssistantPanelProps {
 }
 
 const SUBJECT_OPTIONS = [
+  'Early Learning & Foundational Literacy',
   'Mathematics',
+  'English & Communication',
+  'Telugu',
+  'Environmental Studies (EVS)',
   'Physics',
   'Chemistry',
   'Biology',
   'Computer Science & Programming',
-  'English & Communication',
   'Economics & Commerce',
   'General Studies',
 ];

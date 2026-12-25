@@ -8,8 +8,24 @@ import { usePageMeta } from '../lib/usePageMeta';
 
 const LEVELS = [
   {
-    key: 'school',
+    key: 'kindergarten',
     number: '01',
+    title: 'Kindergarten',
+    subtitle: 'LKG – UKG · Early Learning Foundations',
+    summary: 'Calm, age-appropriate guidance covering basic English, number recognition, shapes, colours, patterns, and early reading and writing readiness.',
+    to: '/programs/kindergarten',
+  },
+  {
+    key: 'primary',
+    number: '02',
+    title: 'Primary Education',
+    subtitle: 'Classes 1 – 5 · Foundational Concepts',
+    summary: 'Clear foundations in Mathematics, English, Telugu, Environmental Studies (EVS), and Basic Science through individual and small-group learning.',
+    to: '/programs/primary',
+  },
+  {
+    key: 'school',
+    number: '03',
     title: 'School Education',
     subtitle: 'Classes 6 – 10 · CBSE, ICSE & State Boards',
     summary: 'Foundational clarity in Mathematics, Sciences, and English built through patience and guided daily practice.',
@@ -17,7 +33,7 @@ const LEVELS = [
   },
   {
     key: 'intermediate',
-    number: '02',
+    number: '04',
     title: 'Intermediate Education',
     subtitle: 'Classes 11 – 12 · MPC & BiPC Tracks',
     summary: 'Rigorous analytical preparation balancing board curriculum mastery with calm, methodical doubt resolution.',
@@ -25,7 +41,7 @@ const LEVELS = [
   },
   {
     key: 'undergraduate',
-    number: '03',
+    number: '05',
     title: 'Undergraduate Education',
     subtitle: 'B.Sc., B.Tech., BCA & Degree Programs',
     summary: 'Focused mentorship for calculus, linear algebra, programming, data structures, and core university subjects.',
@@ -33,7 +49,7 @@ const LEVELS = [
   },
   {
     key: 'postgraduate',
-    number: '04',
+    number: '06',
     title: 'Postgraduate Education',
     subtitle: 'M.Sc., MCA, M.Com. & M.A. Scholars',
     summary: 'Individual seminar support for advanced theory papers, mathematical proofs, and structured academic writing.',
@@ -47,7 +63,7 @@ export function HomePage() {
   usePageMeta({
     title: 'Sri Gayatri Tuition Center | Visweswarayapuram, Andhra Pradesh',
     description:
-      'Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh, supporting school, intermediate, undergraduate, and postgraduate learners. Currently not operating; online enquiries open.',
+      'Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh, supporting kindergarten, primary, school, intermediate, undergraduate, and postgraduate learners. Historically offered programs – Subject to reopening.',
     canonicalPath: '/',
   });
 
@@ -66,7 +82,7 @@ export function HomePage() {
               Individual attention for lasting conceptual mastery.
             </h1>
             <p className="mt-6 text-base text-slate-600 leading-relaxed max-w-xl">
-              Sri Gayatri Tuition Center historically served learners in Visweswarayapuram, Andhra Pradesh across school, intermediate, undergraduate, and postgraduate education through personal mentorship, small group seminars, and doubt-clearing support.
+              Sri Gayatri Tuition Center historically served learners in Visweswarayapuram, Andhra Pradesh across kindergarten, primary, school, intermediate, undergraduate, and postgraduate education through personal mentorship, small group seminars, and doubt-clearing support.
             </p>
 
             {/* Configurable Operational Notice */}
@@ -152,8 +168,11 @@ export function HomePage() {
             <div>
               <p className="text-xs font-medium text-[#8A6A1E] mb-2">Academic Programs</p>
               <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1F3A] [text-wrap:balance]">
-                Four stages of academic guidance.
+                Six stages of academic guidance.
               </h2>
+              <p className="mt-2 text-xs font-medium text-[#8A6A1E]">
+                Historically offered programs – Subject to reopening.
+              </p>
             </div>
             <Link
               to="/courses"
@@ -164,7 +183,7 @@ export function HomePage() {
             </Link>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {LEVELS.map((lvl) => (
               <Link
                 key={lvl.key}
@@ -328,6 +347,9 @@ export function HomePage() {
               <h2 className="font-display text-3xl font-semibold text-[#0B1F3A]">
                 Core academic tracks offered historically.
               </h2>
+              <p className="mt-1.5 text-xs font-medium text-[#8A6A1E]">
+                Historically offered programs – Subject to reopening.
+              </p>
             </div>
             <Link to="/courses" className="text-sm font-medium text-[#1D4ED8] hover:text-[#0B1F3A]">
               Browse full catalog →
@@ -345,10 +367,13 @@ export function HomePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
-                {CATALOG_FALLBACK_COURSES.slice(0, 4).map((c) => (
+                {CATALOG_FALLBACK_COURSES.map((c) => (
                   <tr key={c.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-4 px-5">
-                      <p className="font-medium text-[#0B1F3A]">{c.title}</p>
+                      <p className="font-medium text-[#0B1F3A]">
+                        {c.title}{' '}
+                        <span className="ml-1.5 font-mono text-[11px] font-normal text-[#8A6A1E]">{c.code}</span>
+                      </p>
                       <p className="text-xs text-slate-500 mt-0.5">{c.subjects.join(' · ')}</p>
                     </td>
                     <td className="py-4 px-5 text-slate-600 whitespace-nowrap">{LEVEL_LABELS[c.level]}</td>

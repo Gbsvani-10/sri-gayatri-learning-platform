@@ -3,17 +3,31 @@ import { Link } from 'react-router-dom';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { PublicLayout } from '../components/PublicLayout';
 import { db } from '../lib/firebase';
-import { CATALOG_FALLBACK_COURSES, LEVEL_LABELS, formatCourseFee } from '../lib/constants';
+import {
+  CATALOG_FALLBACK_COURSES,
+  EDUCATION_LEVEL_ORDER,
+  LEVEL_LABELS,
+  formatCourseFee,
+} from '../lib/constants';
 import { usePageMeta } from '../lib/usePageMeta';
 import type { CourseRecord, EducationLevel } from '../lib/types';
 
 type FilterKey = 'all' | EducationLevel;
 
+const TAB_LABELS: Record<EducationLevel, string> = {
+  kindergarten: 'Kindergarten',
+  primary: 'Primary',
+  school: 'School',
+  intermediate: 'Intermediate',
+  undergraduate: 'Undergraduate',
+  postgraduate: 'Postgraduate',
+};
+
 export function CoursesPage() {
   usePageMeta({
     title: 'Course Catalog | Sri Gayatri Tuition Center',
     description:
-      'Academic tracks across school, intermediate, undergraduate, and postgraduate studies at Sri Gayatri Tuition Center (historically in Visweswarayapuram, Andhra Pradesh). Fees shared upon enquiry.',
+      'Historically offered academic tracks across kindergarten, primary, school, intermediate, undergraduate, and postgraduate studies at Sri Gayatri Tuition Center (Visweswarayapuram, Andhra Pradesh). Subject to reopening.',
     canonicalPath: '/courses',
   });
 
@@ -35,19 +49,22 @@ export function CoursesPage() {
     })();
   }, []);
 
-  const displayList =
+  const displayList = (
     liveCourses.length > 0
       ? liveCourses
-      : CATALOG_FALLBACK_COURSES.map((c) => ({ ...c, isActive: true }));
+      : CATALOG_FALLBACK_COURSES.map((c) => ({ ...c, isActive: true }))
+  ).slice().sort((a, b) => {
+    const orderA = EDUCATION_LEVEL_ORDER.indexOf(a.level);
+    const orderB = EDUCATION_LEVEL_ORDER.indexOf(b.level);
+    if (orderA !== orderB) return orderA - orderB;
+    return a.code.localeCompare(b.code);
+  });
 
   const filtered = filter === 'all' ? displayList : displayList.filter((c) => c.level === filter);
 
   const tabs: Array<{ key: FilterKey; label: string }> = [
     { key: 'all', label: 'All Levels' },
-    { key: 'school', label: 'School' },
-    { key: 'intermediate', label: 'Intermediate' },
-    { key: 'undergraduate', label: 'Undergraduate' },
-    { key: 'postgraduate', label: 'Postgraduate' },
+    ...EDUCATION_LEVEL_ORDER.map((level) => ({ key: level, label: TAB_LABELS[level] })),
   ];
 
   return (
@@ -59,7 +76,10 @@ export function CoursesPage() {
             Academic programs built for depth and clarity.
           </h1>
           <p className="mt-4 text-sm sm:text-base text-slate-600 leading-relaxed">
-            Browse our structured tracks across school, intermediate, undergraduate, and postgraduate studies. Both individual and small-group formats are available when batches are announced.
+            Browse our structured tracks across kindergarten, primary, school, intermediate, undergraduate, and postgraduate studies.
+          </p>
+          <p className="mt-3 text-xs font-medium text-[#8A6A1E] bg-[#F8F0DC]/60 border border-[#C8A24A]/40 rounded-lg px-3.5 py-2 w-fit">
+            Historically offered programs – Subject to reopening. Online submissions are enquiries only; admissions are currently closed.
           </p>
         </div>
 
@@ -111,7 +131,7 @@ export function CoursesPage() {
                   </p>
                 </div>
 
-                <div className="mt-6 pt-4 border-t border-slate-200 flex items-center justify-between gap-4">
+                <div className="mt-6 pt-4 border-t border-slate-200 flex items-center justify-between gap-3">
                   <div>
                     <p className="font-mono text-base font-semibold text-[#0B1F3A] tabular-nums">
                       {formatCourseFee(course.monthlyFee)}
@@ -120,12 +140,20 @@ export function CoursesPage() {
                       {course.duration} · {course.teachingMode === 'both' ? '1:1 & Group' : course.teachingMode}
                     </p>
                   </div>
-                  <Link
-                    to="/enquiry"
-                    className="px-3.5 py-2 text-xs font-medium text-[#0B1F3A] border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
-                  >
-                    Enquire
-                  </Link>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Link
+                      to={`/programs/${course.level}`}
+                      className="px-3 py-2 text-xs font-medium text-[#1D4ED8] hover:text-[#0B1F3A] whitespace-nowrap"
+                    >
+                      Details
+                    </Link>
+                    <Link
+                      to="/enquiry"
+                      className="px-3.5 py-2 text-xs font-medium text-[#0B1F3A] border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      Enquire
+                    </Link>
+                  </div>
                 </div>
               </div>
             ))}

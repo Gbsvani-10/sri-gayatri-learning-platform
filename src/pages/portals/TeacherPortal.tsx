@@ -25,7 +25,7 @@ import { PortalShell, type PortalNavItem } from '../../components/PortalShell';
 import { AiAssistantPanel } from '../../components/AiAssistantPanel';
 import { useAuth } from '../../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { computeGrade, formatINR } from '../../lib/constants';
+import { LEVEL_LABELS, computeGrade, formatINR } from '../../lib/constants';
 import type {
   AssignmentRecord,
   ClassBatch,
@@ -295,7 +295,7 @@ export function TeacherPortal() {
                     <div key={cls.id} className="bg-white border border-slate-200 rounded-xl p-6">
                       <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">{cls.name}</h2>
                       <p className="text-xs text-slate-500 mt-1">
-                        {cls.subject} · {cls.mode} · {cls.scheduleText}
+                        {LEVEL_LABELS[cls.level]} · {cls.subject} · {cls.mode} · {cls.scheduleText}
                       </p>
                       <p className="text-xs font-medium text-slate-700 mt-4 mb-2">
                         Students ({roster.length})
