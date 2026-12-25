@@ -1,0 +1,6 @@
+{
+  "name": "Sri Gayatri Tuition Center",
+  "description": "Multi-user education management platform supporting school, intermediate, undergraduate, and postgraduate mentorship with four role-based portals, fee tracking, and Gemini AI learning assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
