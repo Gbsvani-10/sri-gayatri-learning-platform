@@ -1,6 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
@@ -60,15 +60,3 @@ export function handleFirestoreError(
   console.error('Firestore Error:', JSON.stringify(errInfo));
   throw new Error(error instanceof Error ? error.message : String(error));
 }
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'settings', 'public'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-void testConnection();

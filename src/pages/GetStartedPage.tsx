@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Shield, GraduationCap, BookOpenCheck, Users, ArrowRight } from 'lucide-react';
 import { PublicLayout } from '../components/PublicLayout';
+import { usePageMeta } from '../lib/usePageMeta';
 
 const PORTALS = [
   {
@@ -46,11 +47,18 @@ const PORTALS = [
 ];
 
 export function GetStartedPage() {
+  usePageMeta({
+    title: 'Portal Sign In | Sri Gayatri Tuition Center',
+    description:
+      'Choose your role-based portal for Sri Gayatri Tuition Center: Head Administration, Student, Teacher, or Parent.',
+    canonicalPath: '/get-started',
+  });
+
   return (
     <PublicLayout>
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-14">
         <div className="max-w-2xl mb-12">
-          <p className="text-xs font-medium text-[#A8832E] mb-2">Role-Based Portals</p>
+          <p className="text-xs font-medium text-[#8A6A1E] mb-2">Role-Based Portals</p>
           <h1 className="font-display text-4xl font-semibold text-[#0B1F3A]">
             Choose your portal to continue.
           </h1>

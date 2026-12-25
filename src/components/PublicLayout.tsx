@@ -102,9 +102,9 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
         )}
       </header>
 
-      <main className="flex-1">{children}</main>
+      <main id="main-content" className="flex-1" tabIndex={-1}>{children}</main>
 
-      <footer className="bg-[#0B1F3A] text-slate-200 mt-20">
+      <footer className="bg-[#0B1F3A] text-slate-100 mt-20">
         <div className="max-w-7xl mx-auto px-5 sm:px-8 py-14">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 pb-12 border-b border-white/10">
             <div className="space-y-4">
@@ -145,17 +145,17 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             </div>
 
             <div>
-              <h3 className="font-display text-sm font-semibold text-white mb-4">Centre Office</h3>
+              <h3 className="font-display text-sm font-semibold text-white mb-4">Centre Info</h3>
               <ul className="space-y-2.5 text-sm text-slate-300">
                 <li>{settings.address}</li>
                 <li className="font-mono text-xs">{settings.phone}</li>
                 <li>{settings.email}</li>
-                <li className="text-xs text-slate-400">{settings.hours}</li>
+                <li className="text-xs text-slate-300">{settings.hours}</li>
               </ul>
             </div>
           </div>
 
-          <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
+          <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-300">
             <p>© {new Date().getFullYear()} Sri Gayatri Tuition Center. All rights reserved.</p>
             <div className="flex items-center gap-6">
               <Link to="/enquiry" className="hover:text-white transition-colors">Submit Enquiry</Link>

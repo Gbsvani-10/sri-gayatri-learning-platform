@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /portal/
+Disallow: /login/
+Disallow: /pending
+Disallow: /api/
+
+Sitemap: https://srigayatrilearning.ai.studio/sitemap.xml

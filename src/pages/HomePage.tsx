@@ -3,7 +3,8 @@ import { ArrowRight, BookOpen, Users, MessageSquare, HelpCircle, Calendar } from
 import { PublicLayout } from '../components/PublicLayout';
 import { SmartImage } from '../components/BrandMark';
 import { useAuth } from '../context/AuthContext';
-import { CATALOG_FALLBACK_COURSES, LEVEL_LABELS, MEDIA_ASSETS, formatINR } from '../lib/constants';
+import { CATALOG_FALLBACK_COURSES, LEVEL_LABELS, RESPONSIVE_MEDIA, formatCourseFee } from '../lib/constants';
+import { usePageMeta } from '../lib/usePageMeta';
 
 const LEVELS = [
   {
@@ -43,22 +44,29 @@ const LEVELS = [
 export function HomePage() {
   const { settings } = useAuth();
 
+  usePageMeta({
+    title: 'Sri Gayatri Tuition Center | Visweswarayapuram, Andhra Pradesh',
+    description:
+      'Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh, supporting school, intermediate, undergraduate, and postgraduate learners. Currently not operating; online enquiries open.',
+    canonicalPath: '/',
+  });
+
   return (
     <PublicLayout>
       {/* Hero Section */}
       <section className="max-w-7xl mx-auto px-5 sm:px-8 pt-10 pb-14 lg:pt-14 lg:pb-20">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-center">
-            <p className="text-xs font-medium text-[#A8832E] mb-4">
-              {settings.admissionsOpen ? 'Admissions Open' : 'Admissions Currently Closed'}
+            <p className="text-xs font-medium text-[#8A6A1E] mb-4">
+              {settings.admissionsOpen ? 'Admissions Open' : 'Not Currently Operating · Admissions Closed'}
               {' · '}
-              Academic Year {settings.academicYear}
+              {settings.academicYear}
             </p>
             <h1 className="font-display text-4xl sm:text-5xl lg:text-[52px] font-semibold tracking-tight text-[#0B1F3A] leading-[1.12] [text-wrap:balance]">
               Individual attention for lasting conceptual mastery.
             </h1>
             <p className="mt-6 text-base text-slate-600 leading-relaxed max-w-xl">
-              Sri Gayatri Tuition Center supports school, intermediate, undergraduate, and postgraduate learners through structured personal mentorship, small group seminars, and dedicated doubt-clearing sessions.
+              Sri Gayatri Tuition Center historically served learners in Visweswarayapuram, Andhra Pradesh across school, intermediate, undergraduate, and postgraduate education through personal mentorship, small group seminars, and doubt-clearing support.
             </p>
 
             {/* Configurable Operational Notice */}
@@ -85,7 +93,7 @@ export function HomePage() {
                 to="/enquiry"
                 className="inline-flex items-center gap-2 px-6 py-3 text-sm font-medium text-[#0B1F3A] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
               >
-                <Calendar className="w-4 h-4 text-[#A8832E]" />
+                <Calendar className="w-4 h-4 text-[#8A6A1E]" />
                 <span>Submit Enquiry</span>
               </Link>
             </div>
@@ -94,7 +102,8 @@ export function HomePage() {
           <div className="lg:col-span-6">
             <div className="h-full min-h-[340px] lg:min-h-[480px] rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
               <SmartImage
-                src={MEDIA_ASSETS.heroCampus}
+                asset={RESPONSIVE_MEDIA.heroCampus}
+                priority
                 alt="Sunlit study hall at Sri Gayatri Tuition Center with oak desks and navy paneling"
                 fallbackTitle="Sri Gayatri Tuition Center Study Hall"
                 className="w-full h-full object-cover"
@@ -106,28 +115,28 @@ export function HomePage() {
         {/* Full-width 4-column Philosophy Anchor Strip */}
         <div className="mt-14 pt-10 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
           <div>
-            <p className="font-mono text-xs text-[#A8832E] mb-1.5">01</p>
+            <p className="font-mono text-xs text-[#8A6A1E] mb-1.5">01</p>
             <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Individual Attention</h2>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
               Every learner’s pace, strengths, and concept gaps guide their personal study plan.
             </p>
           </div>
           <div>
-            <p className="font-mono text-xs text-[#A8832E] mb-1.5">02</p>
+            <p className="font-mono text-xs text-[#8A6A1E] mb-1.5">02</p>
             <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Strong Foundations</h2>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
               Emphasis on first-principles reasoning instead of rote memorization or shortcuts.
             </p>
           </div>
           <div>
-            <p className="font-mono text-xs text-[#A8832E] mb-1.5">03</p>
+            <p className="font-mono text-xs text-[#8A6A1E] mb-1.5">03</p>
             <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Dedicated Doubt Clearing</h2>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
               Structured review windows with faculty so no question goes unresolved before exams.
             </p>
           </div>
           <div>
-            <p className="font-mono text-xs text-[#A8832E] mb-1.5">04</p>
+            <p className="font-mono text-xs text-[#8A6A1E] mb-1.5">04</p>
             <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">Connected Portals</h2>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
               Dedicated role-based workspaces for Students, Teachers, Parents, and the Head.
@@ -141,7 +150,7 @@ export function HomePage() {
         <div className="max-w-7xl mx-auto px-5 sm:px-8">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
             <div>
-              <p className="text-xs font-medium text-[#A8832E] mb-2">Academic Programs</p>
+              <p className="text-xs font-medium text-[#8A6A1E] mb-2">Academic Programs</p>
               <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1F3A] [text-wrap:balance]">
                 Four stages of academic guidance.
               </h2>
@@ -164,7 +173,7 @@ export function HomePage() {
               >
                 <div>
                   <p className="text-xs text-slate-500 mb-3">
-                    <span className="font-mono text-[#A8832E]">{lvl.number}</span>
+                    <span className="font-mono text-[#8A6A1E]">{lvl.number}</span>
                     {' · '}
                     <span>{lvl.subtitle}</span>
                   </p>
@@ -188,7 +197,7 @@ export function HomePage() {
       {/* Teaching Methodology — Asymmetric Editorial Split */}
       <section className="max-w-7xl mx-auto px-5 sm:px-8 py-20">
         <div className="mb-12 max-w-2xl">
-          <p className="text-xs font-medium text-[#A8832E] mb-2">Teaching Methodology</p>
+          <p className="text-xs font-medium text-[#8A6A1E] mb-2">Teaching Methodology</p>
           <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1F3A] [text-wrap:balance]">
             Personal instruction paired with calm peer collaboration.
           </h2>
@@ -198,7 +207,7 @@ export function HomePage() {
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col">
             <div className="h-72 overflow-hidden">
               <SmartImage
-                src={MEDIA_ASSETS.individualMentorship}
+                asset={RESPONSIVE_MEDIA.individualMentorship}
                 alt="One-on-one mathematics mentorship at Sri Gayatri Tuition Center"
                 fallbackTitle="Individual Mentorship"
               />
@@ -206,7 +215,7 @@ export function HomePage() {
             <div className="p-7 flex-1 flex flex-col justify-between">
               <div>
                 <div className="flex items-center gap-2 text-xs text-slate-500 mb-2">
-                  <BookOpen className="w-3.5 h-3.5 text-[#A8832E]" />
+                  <BookOpen className="w-3.5 h-3.5 text-[#8A6A1E]" />
                   <span>Individual Learning</span>
                 </div>
                 <h3 className="font-display text-2xl font-semibold text-[#0B1F3A]">
@@ -229,7 +238,7 @@ export function HomePage() {
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col">
             <div className="h-72 overflow-hidden">
               <SmartImage
-                src={MEDIA_ASSETS.groupSeminar}
+                asset={RESPONSIVE_MEDIA.groupSeminar}
                 alt="Small group physics seminar with instructor"
                 fallbackTitle="Small Group Seminar"
               />
@@ -237,7 +246,7 @@ export function HomePage() {
             <div className="p-7 flex-1 flex flex-col justify-between">
               <div>
                 <div className="flex items-center gap-2 text-xs text-slate-500 mb-2">
-                  <Users className="w-3.5 h-3.5 text-[#A8832E]" />
+                  <Users className="w-3.5 h-3.5 text-[#8A6A1E]" />
                   <span>Group Learning</span>
                 </div>
                 <h3 className="font-display text-2xl font-semibold text-[#0B1F3A]">
@@ -301,7 +310,7 @@ export function HomePage() {
             </div>
             <div className="md:col-span-5 h-48 rounded-xl overflow-hidden border border-slate-200">
               <SmartImage
-                src={MEDIA_ASSETS.scienceFoundation}
+                asset={RESPONSIVE_MEDIA.scienceFoundation}
                 alt="Mathematics notebook, brass compass, and textbooks"
                 fallbackTitle="Guided Study Practice"
               />
@@ -315,9 +324,9 @@ export function HomePage() {
         <div className="max-w-7xl mx-auto px-5 sm:px-8">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10">
             <div>
-              <p className="text-xs font-medium text-[#A8832E] mb-2">Course Directory</p>
+              <p className="text-xs font-medium text-[#8A6A1E] mb-2">Course Directory</p>
               <h2 className="font-display text-3xl font-semibold text-[#0B1F3A]">
-                Core tracks prepared for the {settings.academicYear} year.
+                Core academic tracks offered historically.
               </h2>
             </div>
             <Link to="/courses" className="text-sm font-medium text-[#1D4ED8] hover:text-[#0B1F3A]">
@@ -332,7 +341,7 @@ export function HomePage() {
                   <th className="py-3.5 px-5">Course</th>
                   <th className="py-3.5 px-5">Level</th>
                   <th className="py-3.5 px-5">Format</th>
-                  <th className="py-3.5 px-5 text-right">Standard Fee</th>
+                  <th className="py-3.5 px-5 text-right">Fee</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
@@ -347,7 +356,7 @@ export function HomePage() {
                       {c.teachingMode === 'both' ? 'Individual & Group' : c.teachingMode}
                     </td>
                     <td className="py-4 px-5 text-right font-mono tabular-nums text-[#0B1F3A] whitespace-nowrap">
-                      {formatINR(c.monthlyFee)} / mo
+                      {formatCourseFee(c.monthlyFee)}
                     </td>
                   </tr>
                 ))}

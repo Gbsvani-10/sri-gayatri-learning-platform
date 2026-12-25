@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { PublicLayout } from '../components/PublicLayout';
 import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
+import { usePageMeta } from '../lib/usePageMeta';
 import type { EducationLevel } from '../lib/types';
 
 const enquirySchema = z.object({
@@ -18,6 +19,12 @@ const enquirySchema = z.object({
 
 export function EnquiryPage() {
   const { settings } = useAuth();
+  usePageMeta({
+    title: 'Submit Enquiry | Sri Gayatri Tuition Center',
+    description:
+      'Submit an academic enquiry to Sri Gayatri Tuition Center (historically in Visweswarayapuram, Andhra Pradesh) to receive updates if classes resume.',
+    canonicalPath: '/enquiry',
+  });
   const [form, setForm] = useState({
     fullName: '',
     email: '',
@@ -68,8 +75,8 @@ export function EnquiryPage() {
     <PublicLayout>
       <div className="max-w-4xl mx-auto px-5 sm:px-8 py-14">
         <div className="mb-10">
-          <p className="text-xs font-medium text-[#A8832E] mb-2">
-            Academic Enquiry · {settings.admissionsOpen ? 'Admissions Open' : 'Admissions Currently Closed'}
+          <p className="text-xs font-medium text-[#8A6A1E] mb-2">
+            Academic Enquiry · {settings.admissionsOpen ? 'Admissions Open' : 'Not Currently Operating'}
           </p>
           <h1 className="font-display text-4xl font-semibold text-[#0B1F3A]">
             Send an enquiry to the centre.
@@ -141,7 +148,7 @@ export function EnquiryPage() {
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
                   className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
-                  placeholder="+91 98480 00000"
+                  placeholder="+91 XXXXX XXXXX"
                 />
               </div>
               <div>

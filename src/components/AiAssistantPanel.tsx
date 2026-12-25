@@ -204,7 +204,6 @@ export function AiAssistantPanel({ portalRole }: AiAssistantPanelProps) {
         },
         body: JSON.stringify({
           subject,
-          portalRole,
           language,
           message: text,
           history: historyPayload,

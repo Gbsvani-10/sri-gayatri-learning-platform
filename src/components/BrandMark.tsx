@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { BookOpen } from 'lucide-react';
+import type { ResponsiveImageAsset } from '../lib/constants';
 
 export function BrandCrest({ className = 'w-8 h-8' }: { className?: string }) {
   return (
@@ -24,16 +25,33 @@ export function BrandCrest({ className = 'w-8 h-8' }: { className?: string }) {
 }
 
 interface SmartImageProps {
-  src: string;
+  src?: string;
+  asset?: ResponsiveImageAsset;
   alt: string;
   className?: string;
   fallbackTitle?: string;
+  priority?: boolean;
+  width?: number;
+  height?: number;
 }
 
-export function SmartImage({ src, alt, className = 'w-full h-full object-cover', fallbackTitle }: SmartImageProps) {
+export function SmartImage({
+  src,
+  asset,
+  alt,
+  className = 'w-full h-full object-cover',
+  fallbackTitle,
+  priority = false,
+  width,
+  height,
+}: SmartImageProps) {
   const [failed, setFailed] = useState(false);
 
-  if (failed || !src) {
+  const imgSrc = asset?.jpg || src || '';
+  const imgWidth = asset?.width || width;
+  const imgHeight = asset?.height || height;
+
+  if (failed || !imgSrc) {
     return (
       <div
         className={`flex flex-col items-center justify-center bg-gradient-to-br from-[#0B1F3A] via-[#112A4E] to-[#1A3A68] text-white p-6 text-center ${className}`}
@@ -48,10 +66,36 @@ export function SmartImage({ src, alt, className = 'w-full h-full object-cover',
     );
   }
 
+  if (asset) {
+    return (
+      <picture className="block w-full h-full">
+        <source type="image/avif" srcSet={asset.avifSrcSet} sizes={asset.sizes} />
+        <source type="image/webp" srcSet={asset.webpSrcSet} sizes={asset.sizes} />
+        <img
+          src={asset.jpg}
+          alt={alt}
+          width={imgWidth}
+          height={imgHeight}
+          loading={priority ? 'eager' : 'lazy'}
+          decoding={priority ? 'sync' : 'async'}
+          fetchPriority={priority ? 'high' : 'auto'}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className={className}
+        />
+      </picture>
+    );
+  }
+
   return (
     <img
-      src={src}
+      src={imgSrc}
       alt={alt}
+      width={imgWidth}
+      height={imgHeight}
+      loading={priority ? 'eager' : 'lazy'}
+      decoding={priority ? 'sync' : 'async'}
+      fetchPriority={priority ? 'high' : 'auto'}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}

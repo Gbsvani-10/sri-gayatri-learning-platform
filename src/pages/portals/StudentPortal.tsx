@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   addDoc,
   collection,
@@ -24,7 +24,7 @@ import {
   Receipt,
   ExternalLink,
 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+const LazyBarChart = lazy(() => import('../../components/LazyBarChart'));
 import { PortalShell, type PortalNavItem } from '../../components/PortalShell';
 import { AiAssistantPanel } from '../../components/AiAssistantPanel';
 import { ReceiptModal } from '../../components/ReceiptModal';
@@ -181,29 +181,34 @@ export function StudentPortal() {
 
   const handleTryRazorpay = async () => {
     setRzNotice('');
-    if (!payForm.feeAccountId || !Number(payForm.amount)) {
-      setRzNotice('Select a fee account and enter an amount first.');
+    if (!payForm.feeAccountId) {
+      setRzNotice('Select a fee ledger first.');
       return;
     }
-    const token = await getIdToken();
-    const resp = await fetch('/api/payments/razorpay/create-order', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token || ''}`,
-      },
-      body: JSON.stringify({
-        feeAccountId: payForm.feeAccountId,
-        amountInr: Number(payForm.amount),
-        receiptNumber: generateReceiptNumber(),
-      }),
-    });
-    const data = (await resp.json()) as { error?: string; orderId?: string };
-    if (!resp.ok) {
-      setRzNotice(data.error || 'Razorpay checkout is not configured yet.');
-      return;
+    try {
+      const token = await getIdToken();
+      const resp = await fetch('/api/payments/razorpay/create-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token || ''}`,
+        },
+        // Authoritative fee balance is derived strictly server-side from Firestore
+        body: JSON.stringify({
+          feeAccountId: payForm.feeAccountId,
+        }),
+      });
+      const data = (await resp.json()) as { error?: string; orderId?: string; amountInr?: number };
+      if (!resp.ok) {
+        setRzNotice(data.error || 'Razorpay checkout is not configured yet.');
+        return;
+      }
+      setRzNotice(
+        `Order ${data.orderId} created for ${formatINR(data.amountInr ?? 0)} (authoritative balance due). Complete checkout via Razorpay SDK.`,
+      );
+    } catch {
+      setRzNotice('Unable to reach the payment service right now. Please try again shortly.');
     }
-    setRzNotice(`Order ${data.orderId} created. Complete checkout via Razorpay SDK.`);
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -372,15 +377,17 @@ export function StudentPortal() {
                 <div className="bg-white border border-slate-200 rounded-xl p-6">
                   <h2 className="font-display text-lg font-semibold text-[#0B1F3A] mb-4">Score Trend</h2>
                   <div className="h-60">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={marks.map((m) => ({ name: m.examTitle, pct: Math.round((m.marksObtained / m.maxMarks) * 100) }))}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                        <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                        <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
-                        <Tooltip formatter={(val) => `${val}%`} />
-                        <Bar dataKey="pct" fill="#1D4ED8" radius={[6, 6, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
+                    <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-slate-500">Loading chart...</div>}>
+                      <LazyBarChart
+                        data={marks.map((m) => ({
+                          name: m.examTitle,
+                          value: Math.round((m.marksObtained / m.maxMarks) * 100),
+                        }))}
+                        fill="#1D4ED8"
+                        domain={[0, 100]}
+                        valueLabel={(val) => `${val}%`}
+                      />
+                    </Suspense>
                   </div>
                 </div>
               )}

@@ -2,25 +2,105 @@ import type { CentreSettings, EducationLevel } from './types';
 
 export const BOOTSTRAPPED_HEAD_EMAIL = 'gslk7880@gmail.com';
 
+export interface ResponsiveImageAsset {
+  name: string;
+  maxWidth: number;
+  width: number;
+  height: number;
+  jpg: string;
+  webpSrcSet: string;
+  avifSrcSet: string;
+  sizes?: string;
+}
+
+export const RESPONSIVE_MEDIA: Record<string, ResponsiveImageAsset> = {
+  heroCampus: {
+    name: 'hero-campus',
+    maxWidth: 1200,
+    width: 1200,
+    height: 670,
+    jpg: '/images/hero-campus.jpg',
+    webpSrcSet:
+      '/images/hero-campus-480.webp 480w, /images/hero-campus-800.webp 800w, /images/hero-campus-1200.webp 1200w',
+    avifSrcSet:
+      '/images/hero-campus-480.avif 480w, /images/hero-campus-800.avif 800w, /images/hero-campus-1200.avif 1200w',
+    sizes: '(max-width: 1023px) 100vw, 50vw',
+  },
+  individualMentorship: {
+    name: 'individual-mentorship',
+    maxWidth: 960,
+    width: 960,
+    height: 717,
+    jpg: '/images/individual-mentorship.jpg',
+    webpSrcSet:
+      '/images/individual-mentorship-480.webp 480w, /images/individual-mentorship-800.webp 800w, /images/individual-mentorship-960.webp 960w',
+    avifSrcSet:
+      '/images/individual-mentorship-480.avif 480w, /images/individual-mentorship-800.avif 800w, /images/individual-mentorship-960.avif 960w',
+    sizes: '(max-width: 1023px) 100vw, 58vw',
+  },
+  groupSeminar: {
+    name: 'group-seminar',
+    maxWidth: 960,
+    width: 960,
+    height: 717,
+    jpg: '/images/group-seminar.jpg',
+    webpSrcSet:
+      '/images/group-seminar-480.webp 480w, /images/group-seminar-800.webp 800w, /images/group-seminar-960.webp 960w',
+    avifSrcSet:
+      '/images/group-seminar-480.avif 480w, /images/group-seminar-800.avif 800w, /images/group-seminar-960.avif 960w',
+    sizes: '(max-width: 1023px) 100vw, 42vw',
+  },
+  academicLibrary: {
+    name: 'academic-library',
+    maxWidth: 960,
+    width: 960,
+    height: 717,
+    jpg: '/images/academic-library.jpg',
+    webpSrcSet:
+      '/images/academic-library-480.webp 480w, /images/academic-library-800.webp 800w, /images/academic-library-960.webp 960w',
+    avifSrcSet:
+      '/images/academic-library-480.avif 480w, /images/academic-library-800.avif 800w, /images/academic-library-960.avif 960w',
+    sizes: '(max-width: 1023px) 100vw, 50vw',
+  },
+  scienceFoundation: {
+    name: 'science-foundation',
+    maxWidth: 960,
+    width: 960,
+    height: 717,
+    jpg: '/images/science-foundation.jpg',
+    webpSrcSet:
+      '/images/science-foundation-480.webp 480w, /images/science-foundation-800.webp 800w, /images/science-foundation-960.webp 960w',
+    avifSrcSet:
+      '/images/science-foundation-480.avif 480w, /images/science-foundation-800.avif 800w, /images/science-foundation-960.avif 960w',
+    sizes: '(max-width: 767px) 100vw, 28vw',
+  },
+};
+
 export const MEDIA_ASSETS = {
-  heroCampus: '/src/assets/images/hero_tuition_campus_1798172701830.jpg',
-  individualMentorship: '/src/assets/images/individual_mentorship_1798172701986.jpg',
-  groupSeminar: '/src/assets/images/group_seminar_1798172701379.jpg',
-  academicLibrary: '/src/assets/images/academic_library_1798172703059.jpg',
-  scienceFoundation: '/src/assets/images/science_foundation_1798172701992.jpg',
+  heroCampus: RESPONSIVE_MEDIA.heroCampus.jpg,
+  individualMentorship: RESPONSIVE_MEDIA.individualMentorship.jpg,
+  groupSeminar: RESPONSIVE_MEDIA.groupSeminar.jpg,
+  academicLibrary: RESPONSIVE_MEDIA.academicLibrary.jpg,
+  scienceFoundation: RESPONSIVE_MEDIA.scienceFoundation.jpg,
 } as const;
 
+/**
+ * Accurate business defaults:
+ * Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh.
+ * It is NOT currently operating, and reopening has not been decided.
+ * Do not insert fictional phone numbers, email addresses, or confirmed fees.
+ */
 export const DEFAULT_CENTRE_SETTINGS: CentreSettings = {
   admissionsOpen: false,
   classesRunning: false,
-  statusLabel: 'Admissions currently closed',
+  statusLabel: 'Not currently operating · Admissions closed',
   statusMessage:
-    'Batch schedules and new admissions are not yet open. Please submit an academic enquiry to receive an official update from the Head once enrollment opens.',
-  academicYear: '2026–2027',
-  phone: '+91 98480 00000',
-  email: 'office@srigayatrituition.edu.in',
-  address: 'Sri Gayatri Academic Building, Main Road, Hyderabad, Telangana',
-  hours: 'Mon – Sat, 6:30 AM – 8:30 PM (by prior appointment while admissions are closed)',
+    'Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh. Classes are not currently running, and reopening has not yet been decided. Submit an enquiry below to receive an official update if operations resume.',
+  academicYear: 'Enquiry Only',
+  phone: 'Shared upon enquiry',
+  email: 'Available via online enquiry form',
+  address: 'Historically operated in Visweswarayapuram, Andhra Pradesh (not currently active)',
+  hours: 'Not currently operating · Online enquiries open',
 };
 
 export const LEVEL_LABELS: Record<EducationLevel, string> = {
@@ -30,6 +110,7 @@ export const LEVEL_LABELS: Record<EducationLevel, string> = {
   postgraduate: 'Postgraduate Education',
 };
 
+// Unverified sample pricing intentionally set to 0 ("Fee shared upon enquiry / reopening")
 export const CATALOG_FALLBACK_COURSES: Array<{
   id: string;
   code: string;
@@ -50,8 +131,8 @@ export const CATALOG_FALLBACK_COURSES: Array<{
     summary:
       'Strong conceptual groundwork in Mathematics, Physics, Chemistry, Biology, and English across CBSE, ICSE, and State Board curricula.',
     subjects: ['Mathematics', 'Physical Science', 'Biological Science', 'English'],
-    monthlyFee: 2500,
-    duration: '10 Months',
+    monthlyFee: 0,
+    duration: 'Subject to reopening',
   },
   {
     id: 'int-mpc',
@@ -62,8 +143,8 @@ export const CATALOG_FALLBACK_COURSES: Array<{
     summary:
       'Deep analytical preparation for Class 11 & 12 Mathematics, Physics, and Chemistry with structured doubt-clearing sessions and board exam rigor.',
     subjects: ['Mathematics IA/IB/IIA/IIB', 'Physics', 'Chemistry'],
-    monthlyFee: 4500,
-    duration: '11 Months',
+    monthlyFee: 0,
+    duration: 'Subject to reopening',
   },
   {
     id: 'int-bipc',
@@ -74,8 +155,8 @@ export const CATALOG_FALLBACK_COURSES: Array<{
     summary:
       'Diagram-driven conceptual teaching for Botany, Zoology, Physics, and Chemistry with personal mentorship and weekly diagnostic reviews.',
     subjects: ['Botany', 'Zoology', 'Physics', 'Chemistry'],
-    monthlyFee: 4200,
-    duration: '11 Months',
+    monthlyFee: 0,
+    duration: 'Subject to reopening',
   },
   {
     id: 'ug-cs-math',
@@ -86,8 +167,8 @@ export const CATALOG_FALLBACK_COURSES: Array<{
     summary:
       'One-on-one and small-batch support for B.Sc., B.Tech., and BCA students covering Data Structures, Discrete Math, DBMS, Calculus, and Programming.',
     subjects: ['Calculus & Linear Algebra', 'Data Structures', 'Python & C', 'DBMS'],
-    monthlyFee: 6000,
-    duration: 'Semester',
+    monthlyFee: 0,
+    duration: 'Subject to reopening',
   },
   {
     id: 'pg-research',
@@ -98,8 +179,8 @@ export const CATALOG_FALLBACK_COURSES: Array<{
     summary:
       'Tailored individual instruction for M.Sc., MCA, M.Com., and M.A. scholars focusing on core theory papers, derivations, and technical writing.',
     subjects: ['Advanced Analysis', 'Algorithms', 'Econometrics', 'Research Methods'],
-    monthlyFee: 7500,
-    duration: 'Semester',
+    monthlyFee: 0,
+    duration: 'Subject to reopening',
   },
 ];
 
@@ -109,6 +190,10 @@ export function formatINR(amount: number): string {
     currency: 'INR',
     maximumFractionDigits: 0,
   }).format(Number.isFinite(amount) ? amount : 0);
+}
+
+export function formatCourseFee(amount: number): string {
+  return amount > 0 ? `${formatINR(amount)} / mo` : 'Upon enquiry';
 }
 
 export function generateReceiptNumber(): string {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   addDoc,
   collection,
@@ -16,7 +16,7 @@ import {
   Bell,
   Receipt,
 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+const LazyBarChart = lazy(() => import('../../components/LazyBarChart'));
 import { PortalShell, type PortalNavItem } from '../../components/PortalShell';
 import { ReceiptModal } from '../../components/ReceiptModal';
 import { useAuth } from '../../context/AuthContext';
@@ -219,15 +219,17 @@ export function ParentPortal() {
               {marks.length > 0 && (
                 <div className="bg-white border border-slate-200 rounded-xl p-6">
                   <div className="h-60">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={marks.map((m) => ({ name: m.examTitle, pct: Math.round((m.marksObtained / m.maxMarks) * 100) }))}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                        <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                        <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
-                        <Tooltip formatter={(val) => `${val}%`} />
-                        <Bar dataKey="pct" fill="#0B1F3A" radius={[6, 6, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
+                    <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-slate-500">Loading chart...</div>}>
+                      <LazyBarChart
+                        data={marks.map((m) => ({
+                          name: m.examTitle,
+                          value: Math.round((m.marksObtained / m.maxMarks) * 100),
+                        }))}
+                        fill="#0B1F3A"
+                        domain={[0, 100]}
+                        valueLabel={(val) => `${val}%`}
+                      />
+                    </Suspense>
                   </div>
                 </div>
               )}

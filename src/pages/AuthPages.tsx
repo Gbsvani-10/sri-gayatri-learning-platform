@@ -42,6 +42,7 @@ export function RoleAuthPage() {
     profile,
     isAdmin,
     authReady,
+    ensureAuthInitialized,
     signInWithGoogle,
     signInWithEmail,
     registerWithEmail,
@@ -57,6 +58,10 @@ export function RoleAuthPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    void ensureAuthInitialized();
+  }, [ensureAuthInitialized]);
 
   useEffect(() => {
     if (!authReady || !user) return;
@@ -143,7 +148,7 @@ export function RoleAuthPage() {
         </Link>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-7 sm:p-8">
-          <p className="text-xs font-medium text-[#A8832E] mb-1.5 capitalize">{role} Access</p>
+          <p className="text-xs font-medium text-[#8A6A1E] mb-1.5 capitalize">{role} Access</p>
           <h1 className="font-display text-2xl font-semibold text-[#0B1F3A]">{meta.title}</h1>
           <p className="mt-2 text-sm text-slate-600 leading-relaxed">{meta.subtitle}</p>
 
@@ -156,7 +161,7 @@ export function RoleAuthPage() {
             <span>Continue with Google</span>
           </button>
 
-          <div className="my-6 flex items-center gap-3 text-xs text-slate-400">
+          <div className="my-6 flex items-center gap-3 text-xs text-slate-500">
             <span className="h-px flex-1 bg-slate-200" />
             <span>or use email</span>
             <span className="h-px flex-1 bg-slate-200" />
@@ -322,7 +327,7 @@ export function RoleAuthPage() {
 
           {role === 'head' && (
             <p className="mt-5 text-xs text-slate-500 leading-relaxed flex items-start gap-2 pt-4 border-t border-slate-200">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-[#A8832E] mt-0.5" />
+              <ShieldAlert className="w-4 h-4 shrink-0 text-[#8A6A1E] mt-0.5" />
               <span>Public administrator registration is disabled. Only provisioned Head/Admin emails may access administration.</span>
             </p>
           )}
@@ -333,8 +338,12 @@ export function RoleAuthPage() {
 }
 
 export function PendingApprovalPage() {
-  const { user, profile, isAdmin, refreshProfile, signOut } = useAuth();
+  const { user, profile, isAdmin, ensureAuthInitialized, refreshProfile, signOut } = useAuth();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    void ensureAuthInitialized();
+  }, [ensureAuthInitialized]);
 
   useEffect(() => {
     if (isAdmin) navigate('/portal/head', { replace: true });
@@ -351,7 +360,7 @@ export function PendingApprovalPage() {
             {status === 'rejected' || status === 'suspended' ? (
               <ShieldAlert className="w-6 h-6 text-red-600" />
             ) : (
-              <Clock className="w-6 h-6 text-[#A8832E]" />
+              <Clock className="w-6 h-6 text-[#8A6A1E]" />
             )}
           </div>
           <h1 className="font-display text-2xl font-semibold text-[#0B1F3A]">

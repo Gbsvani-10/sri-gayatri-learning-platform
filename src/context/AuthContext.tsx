@@ -1,24 +1,6 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  sendPasswordResetEmail,
-  sendEmailVerification,
-  signOut as firebaseSignOut,
-  updateProfile,
-  type User,
-} from 'firebase/auth';
-import {
-  doc,
-  getDoc,
-  setDoc,
-  serverTimestamp,
-  collection,
-  addDoc,
-} from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import type { User } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { BOOTSTRAPPED_HEAD_EMAIL, DEFAULT_CENTRE_SETTINGS } from '../lib/constants';
 import type { CentreSettings, RequestedRole, UserProfile } from '../lib/types';
 
@@ -30,6 +12,7 @@ interface AuthContextValue {
   authReady: boolean;
   profileLoading: boolean;
   settings: CentreSettings;
+  ensureAuthInitialized: () => Promise<void>;
   refreshSettings: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   signInWithGoogle: (intendedRole?: RequestedRole, displayNameOverride?: string) => Promise<void>;
@@ -47,7 +30,94 @@ interface AuthContextValue {
   getIdToken: () => Promise<string | null>;
 }
 
+const SESSION_HINT_KEY = 'sg_has_session';
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+type FirebaseModules = {
+  fb: typeof import('../lib/firebase');
+  authMod: typeof import('firebase/auth');
+  fsMod: typeof import('firebase/firestore');
+};
+
+let firebaseModulesPromise: Promise<FirebaseModules> | null = null;
+
+function loadFirebaseModules(): Promise<FirebaseModules> {
+  if (!firebaseModulesPromise) {
+    firebaseModulesPromise = Promise.all([
+      import('../lib/firebase'),
+      import('firebase/auth'),
+      import('firebase/firestore'),
+    ]).then(([fb, authMod, fsMod]) => ({ fb, authMod, fsMod }));
+  }
+  return firebaseModulesPromise;
+}
+
+type FirestoreRestField = {
+  stringValue?: string;
+  booleanValue?: boolean;
+};
+
+function readRestString(fields: Record<string, FirestoreRestField>, key: string, fallback: string): string {
+  const val = fields[key]?.stringValue;
+  return typeof val === 'string' && val.length > 0 ? val : fallback;
+}
+
+function readRestBool(fields: Record<string, FirestoreRestField>, key: string, fallback: boolean): boolean {
+  const val = fields[key]?.booleanValue;
+  return typeof val === 'boolean' ? val : fallback;
+}
+
+async function fetchPublicSettingsRest(): Promise<CentreSettings> {
+  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/settings/public`;
+  const resp = await fetch(url, { method: 'GET' });
+  if (!resp.ok) {
+    return DEFAULT_CENTRE_SETTINGS;
+  }
+  const data = (await resp.json()) as { fields?: Record<string, FirestoreRestField> };
+  const fields = data.fields;
+  if (!fields) {
+    return DEFAULT_CENTRE_SETTINGS;
+  }
+  return {
+    admissionsOpen: readRestBool(fields, 'admissionsOpen', DEFAULT_CENTRE_SETTINGS.admissionsOpen),
+    classesRunning: readRestBool(fields, 'classesRunning', DEFAULT_CENTRE_SETTINGS.classesRunning),
+    statusLabel: readRestString(fields, 'statusLabel', DEFAULT_CENTRE_SETTINGS.statusLabel),
+    statusMessage: readRestString(fields, 'statusMessage', DEFAULT_CENTRE_SETTINGS.statusMessage),
+    academicYear: readRestString(fields, 'academicYear', DEFAULT_CENTRE_SETTINGS.academicYear),
+    phone: readRestString(fields, 'phone', DEFAULT_CENTRE_SETTINGS.phone),
+    email: readRestString(fields, 'email', DEFAULT_CENTRE_SETTINGS.email),
+    address: readRestString(fields, 'address', DEFAULT_CENTRE_SETTINGS.address),
+    hours: readRestString(fields, 'hours', DEFAULT_CENTRE_SETTINGS.hours),
+  };
+}
+
+function safeSetSessionHint(active: boolean) {
+  try {
+    if (active) {
+      window.localStorage.setItem(SESSION_HINT_KEY, '1');
+    } else {
+      window.localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+}
+
+function safeHasSessionHint(): boolean {
+  try {
+    return window.localStorage.getItem(SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function pathRequiresAuth(pathname: string): boolean {
+  return (
+    pathname.startsWith('/portal/') ||
+    pathname.startsWith('/login/') ||
+    pathname === '/pending'
+  );
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -57,17 +127,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profileLoading, setProfileLoading] = useState(false);
   const [settings, setSettings] = useState<CentreSettings>(DEFAULT_CENTRE_SETTINGS);
 
+  const initStartedRef = useRef(false);
+  const unsubRef = useRef<(() => void) | null>(null);
+
   const isBootstrappedHead =
     Boolean(user?.email && user.emailVerified && user.email.toLowerCase() === BOOTSTRAPPED_HEAD_EMAIL.toLowerCase());
 
   const refreshSettings = useCallback(async () => {
     try {
-      const snap = await getDoc(doc(db, 'settings', 'public'));
-      if (snap.exists()) {
-        setSettings(snap.data() as CentreSettings);
-      } else {
-        setSettings(DEFAULT_CENTRE_SETTINGS);
-      }
+      const next = await fetchPublicSettingsRest();
+      setSettings(next);
     } catch {
       setSettings(DEFAULT_CENTRE_SETTINGS);
     }
@@ -81,14 +150,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setProfileLoading(true);
     try {
-      const profileRef = doc(db, 'profiles', firebaseUser.uid);
-      const snap = await getDoc(profileRef);
+      const { fb, fsMod } = await loadFirebaseModules();
+      const profileRef = fsMod.doc(fb.db, 'profiles', firebaseUser.uid);
+      const snap = await fsMod.getDoc(profileRef);
       if (snap.exists()) {
         setProfile(snap.data() as UserProfile);
       } else {
         setProfile(null);
       }
-      const adminSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
+      const adminSnap = await fsMod.getDoc(fsMod.doc(fb.db, 'admins', firebaseUser.uid));
       setIsAdminFlag(adminSnap.exists());
     } catch (error) {
       console.error('Failed to load profile:', error);
@@ -97,28 +167,86 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const ensureAuthInitialized = useCallback(async () => {
+    if (initStartedRef.current) return;
+    initStartedRef.current = true;
+    try {
+      const { fb, authMod } = await loadFirebaseModules();
+      unsubRef.current = authMod.onAuthStateChanged(fb.auth, (firebaseUser) => {
+        setUser(firebaseUser);
+        safeSetSessionHint(Boolean(firebaseUser));
+        void loadUserProfile(firebaseUser).finally(() => {
+          setAuthReady(true);
+        });
+      });
+    } catch (error) {
+      console.error('Failed to initialize auth:', error);
+      initStartedRef.current = false;
+      setAuthReady(true);
+    }
+  }, [loadUserProfile]);
+
   const refreshProfile = useCallback(async () => {
+    await ensureAuthInitialized();
     await loadUserProfile(user);
-  }, [loadUserProfile, user]);
+  }, [ensureAuthInitialized, loadUserProfile, user]);
 
   useEffect(() => {
-    void refreshSettings();
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      void loadUserProfile(firebaseUser).finally(() => {
-        setAuthReady(true);
-      });
-    });
-    return () => unsub();
-  }, [loadUserProfile, refreshSettings]);
+    const pathname = window.location.pathname;
+
+    // Immediately initialize Firebase Auth only on auth/portal routes
+    if (pathRequiresAuth(pathname)) {
+      void ensureAuthInitialized();
+    }
+
+    // Defer public settings check and returning-user session restore until after first paint/idle
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const runDeferred = () => {
+      void refreshSettings();
+      if (!pathRequiresAuth(pathname) && safeHasSessionHint()) {
+        void ensureAuthInitialized();
+      }
+    };
+
+    let idleId: number | undefined;
+    let timerId: number | undefined;
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(runDeferred, { timeout: 2000 });
+    } else {
+      timerId = window.setTimeout(runDeferred, 1200);
+    }
+
+    return () => {
+      if (idleId !== undefined && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [ensureAuthInitialized, refreshSettings]);
+
+  useEffect(() => {
+    return () => {
+      if (unsubRef.current) {
+        unsubRef.current();
+        unsubRef.current = null;
+      }
+    };
+  }, []);
 
   const ensureProfileRecord = async (
     firebaseUser: User,
     requestedRole: RequestedRole,
     extras?: { displayName?: string; phone?: string; educationLevel?: string },
   ) => {
-    const profileRef = doc(db, 'profiles', firebaseUser.uid);
-    const existing = await getDoc(profileRef);
+    const { fb, fsMod } = await loadFirebaseModules();
+    const profileRef = fsMod.doc(fb.db, 'profiles', firebaseUser.uid);
+    const existing = await fsMod.getDoc(profileRef);
     if (existing.exists()) {
       setProfile(existing.data() as UserProfile);
       return;
@@ -143,35 +271,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       requestedRole: safeRequestedRole,
       role: isHeadAccount ? 'head' : 'pending',
       status: isHeadAccount ? 'approved' : 'pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: fsMod.serverTimestamp(),
+      updatedAt: fsMod.serverTimestamp(),
     };
 
     try {
-      await setDoc(profileRef, payload);
+      await fsMod.setDoc(profileRef, payload);
       if (isHeadAccount) {
-        const settingsRef = doc(db, 'settings', 'public');
-        const settingsSnap = await getDoc(settingsRef);
+        const settingsRef = fsMod.doc(fb.db, 'settings', 'public');
+        const settingsSnap = await fsMod.getDoc(settingsRef);
         if (!settingsSnap.exists()) {
-          await setDoc(settingsRef, {
+          await fsMod.setDoc(settingsRef, {
             ...DEFAULT_CENTRE_SETTINGS,
-            updatedAt: serverTimestamp(),
+            updatedAt: fsMod.serverTimestamp(),
           });
         }
       }
       await loadUserProfile(firebaseUser);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `profiles/${firebaseUser.uid}`);
+      fb.handleFirestoreError(err, fb.OperationType.WRITE, `profiles/${firebaseUser.uid}`);
     }
   };
 
   const signInWithGoogle = async (intendedRole: RequestedRole = 'student', displayNameOverride?: string) => {
-    const result = await signInWithPopup(auth, googleProvider);
+    await ensureAuthInitialized();
+    const { fb, authMod } = await loadFirebaseModules();
+    const result = await authMod.signInWithPopup(fb.auth, fb.googleProvider);
+    safeSetSessionHint(true);
     await ensureProfileRecord(result.user, intendedRole, { displayName: displayNameOverride });
   };
 
   const signInWithEmail = async (email: string, password: string) => {
-    const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+    await ensureAuthInitialized();
+    const { fb, authMod } = await loadFirebaseModules();
+    const result = await authMod.signInWithEmailAndPassword(fb.auth, email.trim(), password);
+    safeSetSessionHint(true);
     await loadUserProfile(result.user);
   };
 
@@ -183,22 +317,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     educationLevel: string;
     requestedRole: Exclude<RequestedRole, 'head'>;
   }) => {
-    const cred = await createUserWithEmailAndPassword(auth, params.email.trim(), params.password);
-    await updateProfile(cred.user, { displayName: params.displayName.trim() });
-    await sendEmailVerification(cred.user).catch(() => undefined);
+    await ensureAuthInitialized();
+    const { fb, authMod, fsMod } = await loadFirebaseModules();
+    const cred = await authMod.createUserWithEmailAndPassword(fb.auth, params.email.trim(), params.password);
+    safeSetSessionHint(true);
+    await authMod.updateProfile(cred.user, { displayName: params.displayName.trim() });
+    await authMod.sendEmailVerification(cred.user).catch(() => undefined);
     await ensureProfileRecord(cred.user, params.requestedRole, {
       displayName: params.displayName.trim(),
       phone: params.phone.trim(),
       educationLevel: params.educationLevel,
     });
     try {
-      await addDoc(collection(db, 'notifications'), {
+      await fsMod.addDoc(fsMod.collection(fb.db, 'notifications'), {
         recipientId: cred.user.uid,
         title: 'Registration submitted for approval',
         message: 'Your account request has been received. Please verify your email and wait for approval from the Tuition Center Head.',
         category: 'approval',
         isRead: false,
-        createdAt: serverTimestamp(),
+        createdAt: fsMod.serverTimestamp(),
       });
     } catch {
       // Non-fatal if teacher/admin rule restricts self-notification prior to approval
@@ -206,18 +343,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const resetPassword = async (email: string) => {
-    await sendPasswordResetEmail(auth, email.trim());
+    await ensureAuthInitialized();
+    const { fb, authMod } = await loadFirebaseModules();
+    await authMod.sendPasswordResetEmail(fb.auth, email.trim());
   };
 
   const signOut = async () => {
-    await firebaseSignOut(auth);
+    const { fb, authMod } = await loadFirebaseModules();
+    await authMod.signOut(fb.auth);
+    safeSetSessionHint(false);
     setProfile(null);
     setIsAdminFlag(false);
   };
 
   const getIdToken = async () => {
-    if (!auth.currentUser) return null;
-    return auth.currentUser.getIdToken();
+    const { fb } = await loadFirebaseModules();
+    if (!fb.auth.currentUser) return null;
+    return fb.auth.currentUser.getIdToken();
   };
 
   const isHead = isBootstrappedHead || profile?.role === 'head';
@@ -233,6 +375,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authReady,
         profileLoading,
         settings,
+        ensureAuthInitialized,
         refreshSettings,
         refreshProfile,
         signInWithGoogle,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   collection,
   getDocs,
@@ -27,7 +27,7 @@ import {
   Plus,
   Receipt,
 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+const LazyBarChart = lazy(() => import('../../components/LazyBarChart'));
 import { PortalShell, type PortalNavItem } from '../../components/PortalShell';
 import { AiAssistantPanel } from '../../components/AiAssistantPanel';
 import { ReceiptModal } from '../../components/ReceiptModal';
@@ -479,9 +479,9 @@ export function HeadPortal() {
   };
 
   const financeChartData = [
-    { name: 'Collected', amount: totalCollected },
-    { name: 'Outstanding', amount: totalOutstanding },
-    { name: 'Faculty Pay', amount: totalTeacherPay },
+    { name: 'Collected', value: totalCollected },
+    { name: 'Outstanding', value: totalOutstanding },
+    { name: 'Faculty Pay', value: totalTeacherPay },
   ];
 
   return (
@@ -535,15 +535,9 @@ export function HeadPortal() {
                     Financial Snapshot (INR)
                   </h2>
                   <div className="h-64">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={financeChartData}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                        <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#475569' }} />
-                        <YAxis tick={{ fontSize: 12, fill: '#475569' }} />
-                        <Tooltip formatter={(val) => formatINR(Number(val))} />
-                        <Bar dataKey="amount" fill="#0B1F3A" radius={[6, 6, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
+                    <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-slate-500">Loading chart...</div>}>
+                      <LazyBarChart data={financeChartData} fill="#0B1F3A" valueLabel={formatINR} />
+                    </Suspense>
                   </div>
                 </div>
 
@@ -592,7 +586,7 @@ export function HeadPortal() {
                         <td className="py-3.5 px-5">
                           <p className="font-medium text-[#0B1F3A]">{p.displayName}</p>
                           <p className="text-xs text-slate-500">{p.email}</p>
-                          <p className="text-[11px] font-mono text-slate-400 mt-0.5">{p.uid}</p>
+                          <p className="text-[11px] font-mono text-slate-500 mt-0.5">{p.uid}</p>
                         </td>
                         <td className="py-3.5 px-5 capitalize text-slate-700">
                           {p.role} {p.role === 'pending' ? `(req: ${p.requestedRole})` : ''}
@@ -1026,7 +1020,7 @@ export function HeadPortal() {
               <p className="text-xs text-slate-500">
                 Receipt helper check: next auto reference format <span className="font-mono">{generateReceiptNumber()}</span>
               </p>
-              <p className="text-xs text-slate-400">Last updated: {formatTimestampDate(settings.updatedAt)}</p>
+              <p className="text-xs text-slate-500">Last updated: {formatTimestampDate(settings.updatedAt)}</p>
             </form>
           )}
         </>

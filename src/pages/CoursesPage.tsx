@@ -3,12 +3,20 @@ import { Link } from 'react-router-dom';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { PublicLayout } from '../components/PublicLayout';
 import { db } from '../lib/firebase';
-import { CATALOG_FALLBACK_COURSES, LEVEL_LABELS, formatINR } from '../lib/constants';
+import { CATALOG_FALLBACK_COURSES, LEVEL_LABELS, formatCourseFee } from '../lib/constants';
+import { usePageMeta } from '../lib/usePageMeta';
 import type { CourseRecord, EducationLevel } from '../lib/types';
 
 type FilterKey = 'all' | EducationLevel;
 
 export function CoursesPage() {
+  usePageMeta({
+    title: 'Course Catalog | Sri Gayatri Tuition Center',
+    description:
+      'Academic tracks across school, intermediate, undergraduate, and postgraduate studies at Sri Gayatri Tuition Center (historically in Visweswarayapuram, Andhra Pradesh). Fees shared upon enquiry.',
+    canonicalPath: '/courses',
+  });
+
   const [filter, setFilter] = useState<FilterKey>('all');
   const [liveCourses, setLiveCourses] = useState<CourseRecord[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -46,7 +54,7 @@ export function CoursesPage() {
     <PublicLayout>
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-14">
         <div className="max-w-2xl mb-10">
-          <p className="text-xs font-medium text-[#A8832E] mb-2">Course Catalog</p>
+          <p className="text-xs font-medium text-[#8A6A1E] mb-2">Course Catalog</p>
           <h1 className="font-display text-4xl font-semibold text-[#0B1F3A] [text-wrap:balance]">
             Academic programs built for depth and clarity.
           </h1>
@@ -88,7 +96,7 @@ export function CoursesPage() {
               >
                 <div>
                   <p className="text-xs text-slate-500 mb-2.5">
-                    <span className="font-mono text-[#A8832E]">{course.code}</span>
+                    <span className="font-mono text-[#8A6A1E]">{course.code}</span>
                     {' · '}
                     <span>{LEVEL_LABELS[course.level]}</span>
                   </p>
@@ -106,7 +114,7 @@ export function CoursesPage() {
                 <div className="mt-6 pt-4 border-t border-slate-200 flex items-center justify-between gap-4">
                   <div>
                     <p className="font-mono text-base font-semibold text-[#0B1F3A] tabular-nums">
-                      {formatINR(course.monthlyFee)}
+                      {formatCourseFee(course.monthlyFee)}
                     </p>
                     <p className="text-xs text-slate-500">
                       {course.duration} · {course.teachingMode === 'both' ? '1:1 & Group' : course.teachingMode}

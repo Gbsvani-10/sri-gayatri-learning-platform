@@ -1,27 +1,96 @@
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { z } from 'zod';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
+import {
+  IdempotencyLedger,
+  SlidingWindowRateLimiter,
+  authorizeAiRole,
+  extractFirestoreField,
+  validateAuthoritativePayment,
+  verifyRazorpayPaymentSignature,
+  verifyRazorpayWebhookSignature,
+  type AuthoritativeFeeAccount,
+  type TrustedProfileSnapshot,
+} from './server/security.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const BOOTSTRAPPED_HEAD_EMAIL = 'gslk7880@gmail.com';
 
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
-app.use(express.json({ limit: '1mb' }));
 
-// Baseline security headers (no X-Frame-Options so AI Studio preview iframe works)
-app.use((_req, res, next) => {
+// Security headers compatible with Google AI Studio iframe hosting & Firebase Auth popups
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "object-src 'none'",
+      "script-src 'self' 'unsafe-inline' https://apis.google.com https://checkout.razorpay.com https://www.gstatic.com",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com data:",
+      "img-src 'self' data: https: blob:",
+      "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://api.razorpay.com https://lumberjack.razorpay.com wss:",
+      "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://api.razorpay.com https://checkout.razorpay.com",
+      "frame-ancestors 'self' https://*.google.com https://*.aistudio.google.com https://*.run.app",
+    ].join('; '),
+  );
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+// Lightweight gzip compression for text responses in production
+const COMPRESSIBLE_EXT = /\.(js|css|html|svg|xml|txt|json)$/i;
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip') || req.path.startsWith('/api/payments/razorpay/webhook')) {
+    next();
+    return;
+  }
+  const origSend = res.send.bind(res);
+  res.send = (body?: unknown) => {
+    const contentType = String(res.getHeader('Content-Type') || '');
+    const isCompressible =
+      contentType.includes('text/') ||
+      contentType.includes('application/json') ||
+      contentType.includes('application/javascript') ||
+      contentType.includes('application/xml') ||
+      contentType.includes('image/svg+xml') ||
+      COMPRESSIBLE_EXT.test(req.path);
+
+    if (
+      isCompressible &&
+      !res.getHeader('Content-Encoding') &&
+      (typeof body === 'string' || Buffer.isBuffer(body))
+    ) {
+      const buf = typeof body === 'string' ? Buffer.from(body) : body;
+      if (buf.length > 1024) {
+        const gz = zlib.gzipSync(buf, { level: 6 });
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', String(gz.length));
+        return origSend(gz);
+      }
+    }
+    return origSend(body);
+  };
   next();
 });
 
@@ -39,11 +108,84 @@ const geminiClient = process.env.GEMINI_API_KEY
     })
   : null;
 
+const webhookEventLedger = new IdempotencyLedger();
+const verifiedPaymentLedger = new IdempotencyLedger();
+const pendingOrders = new Map<
+  string,
+  { feeAccountId: string; studentId: string; payerUid: string; amountPaise: number; receiptNumber: string; createdAt: number }
+>();
+
+const aiMinuteLimiter = new SlidingWindowRateLimiter(60_000, 15);
+const aiDailyLimiter = new SlidingWindowRateLimiter(24 * 60 * 60 * 1000, 120);
+
+/**
+ * CRITICAL: Register Razorpay webhook with express.raw() BEFORE express.json()
+ * so signature verification runs strictly on the original raw request bytes.
+ */
+app.post(
+  '/api/payments/razorpay/webhook',
+  express.raw({ type: 'application/json', limit: '1mb' }),
+  (req: Request, res: Response) => {
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
+    if (!webhookSecret) {
+      res.status(503).json({ error: 'Webhook secret is not configured.' });
+      return;
+    }
+
+    const rawBody = req.body;
+    if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
+      res.status(400).json({ error: 'Expected raw JSON payload.' });
+      return;
+    }
+
+    const signature = String(req.headers['x-razorpay-signature'] || '');
+    if (!verifyRazorpayWebhookSignature(rawBody, signature, webhookSecret)) {
+      console.warn('[Razorpay Webhook] Signature verification failed');
+      res.status(400).json({ error: 'Invalid webhook signature.' });
+      return;
+    }
+
+    let parsed: {
+      event?: string;
+      payload?: { payment?: { entity?: { id?: string; order_id?: string; amount?: number; currency?: string; status?: string } } };
+    };
+    try {
+      parsed = JSON.parse(rawBody.toString('utf8'));
+    } catch {
+      res.status(400).json({ error: 'Malformed webhook JSON.' });
+      return;
+    }
+
+    const eventId = String(
+      req.headers['x-razorpay-event-id'] ||
+        `${parsed.event || 'evt'}:${parsed.payload?.payment?.entity?.id || 'none'}`,
+    );
+
+    if (!webhookEventLedger.record(eventId)) {
+      res.status(200).json({ received: true, duplicate: true });
+      return;
+    }
+
+    const paymentEntity = parsed.payload?.payment?.entity;
+    if (paymentEntity?.id && paymentEntity.status === 'captured') {
+      verifiedPaymentLedger.record(paymentEntity.id);
+    }
+
+    // Never log secrets, raw payloads, or personal data
+    console.info(`[Razorpay Webhook] Verified event=${parsed.event || 'unknown'}`);
+    res.status(200).json({ received: true, duplicate: false, event: parsed.event ?? 'unknown' });
+  },
+);
+
+// Standard JSON parsing for all non-webhook API routes
+app.use(express.json({ limit: '1mb' }));
+
 interface AuthenticatedRequest extends Request {
   user?: {
     uid: string;
     email?: string;
-    emailVerified?: boolean;
+    emailVerified: boolean;
+    rawToken: string;
   };
 }
 
@@ -63,7 +205,8 @@ async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextF
     req.user = {
       uid: decoded.uid,
       email: decoded.email,
-      emailVerified: decoded.email_verified,
+      emailVerified: Boolean(decoded.email_verified),
+      rawToken: token,
     };
     next();
   } catch {
@@ -71,26 +214,66 @@ async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextF
   }
 }
 
-// Per-user in-memory sliding-window rate limiter for AI endpoints
-const aiRateBuckets = new Map<string, number[]>();
-const AI_WINDOW_MS = 60_000;
-const AI_MAX_PER_WINDOW = 25;
-
-function checkAiRateLimit(uid: string): boolean {
-  const now = Date.now();
-  const timestamps = (aiRateBuckets.get(uid) ?? []).filter((ts) => now - ts < AI_WINDOW_MS);
-  if (timestamps.length >= AI_MAX_PER_WINDOW) {
-    aiRateBuckets.set(uid, timestamps);
-    return false;
+/**
+ * Fetches a Firestore document via REST API using the caller's own verified Firebase ID token.
+ * Enforces firestore.rules directly and requires zero service-account IAM permissions.
+ */
+async function fetchFirestoreDocAsUser(
+  docPath: string,
+  callerIdToken: string,
+): Promise<{ exists: boolean; fields?: Record<string, Record<string, unknown>> }> {
+  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/${docPath}`;
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${callerIdToken}` },
+  });
+  if (resp.status === 404 || resp.status === 403) {
+    return { exists: false };
   }
-  timestamps.push(now);
-  aiRateBuckets.set(uid, timestamps);
-  return true;
+  if (!resp.ok) {
+    throw new Error(`Firestore read failed with status ${resp.status}`);
+  }
+  const json = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
+  return { exists: true, fields: json.fields };
 }
 
+async function resolveTrustedCallerRole(user: NonNullable<AuthenticatedRequest['user']>) {
+  const isBootstrappedHead =
+    user.emailVerified &&
+    Boolean(user.email) &&
+    user.email!.toLowerCase() === BOOTSTRAPPED_HEAD_EMAIL.toLowerCase();
+
+  if (isBootstrappedHead) {
+    return {
+      isBootstrappedHead: true,
+      isAdminDoc: false,
+      profile: { role: 'head', status: 'approved' } as TrustedProfileSnapshot,
+    };
+  }
+
+  const [profileRes, adminRes] = await Promise.all([
+    fetchFirestoreDocAsUser(`profiles/${encodeURIComponent(user.uid)}`, user.rawToken),
+    fetchFirestoreDocAsUser(`admins/${encodeURIComponent(user.uid)}`, user.rawToken),
+  ]);
+
+  const profile: TrustedProfileSnapshot | null = profileRes.exists
+    ? {
+        role: String(extractFirestoreField(profileRes.fields as never, 'role') || 'pending'),
+        status: String(extractFirestoreField(profileRes.fields as never, 'status') || 'pending'),
+        displayName: String(extractFirestoreField(profileRes.fields as never, 'displayName') || ''),
+      }
+    : null;
+
+  return {
+    isBootstrappedHead: false,
+    isAdminDoc: adminRes.exists,
+    profile,
+  };
+}
+
+// Client-supplied role is intentionally omitted and NEVER trusted!
 const chatSchema = z.object({
   subject: z.string().trim().min(1).max(80).default('General Studies'),
-  portalRole: z.enum(['student', 'teacher', 'head', 'admin']).default('student'),
   language: z.enum(['en', 'te']).default('en'),
   message: z.string().trim().min(1).max(4000),
   history: z
@@ -105,17 +288,39 @@ const chatSchema = z.object({
 });
 
 app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-  const uid = req.user!.uid;
-  if (!checkAiRateLimit(uid)) {
-    res.status(429).json({
-      error: 'You have reached the hourly pace limit for AI tutoring requests. Please wait a minute and try again.',
-    });
-    return;
-  }
+  const user = req.user!;
 
   const parsed = chatSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Please enter a valid academic question (up to 4,000 characters).' });
+    return;
+  }
+
+  // Derive authoritative role & approval strictly from Firestore server-side
+  let callerRole;
+  try {
+    const resolved = await resolveTrustedCallerRole(user);
+    callerRole = authorizeAiRole(
+      resolved.profile,
+      resolved.isBootstrappedHead,
+      resolved.isAdminDoc,
+      user.emailVerified,
+    );
+  } catch (err) {
+    console.error('[AI Auth Lookup Error]', err instanceof Error ? err.message : 'unknown');
+    res.status(503).json({ error: 'Unable to verify account permissions right now. Please try again.' });
+    return;
+  }
+
+  if (!callerRole.allowed || !callerRole.effectiveRole) {
+    res.status(403).json({ error: callerRole.reason || 'Access denied.' });
+    return;
+  }
+
+  if (!aiMinuteLimiter.allow(user.uid) || !aiDailyLimiter.allow(user.uid)) {
+    res.status(429).json({
+      error: 'You have reached the usage limit for AI tutoring requests. Please wait before asking again.',
+    });
     return;
   }
 
@@ -126,7 +331,8 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
     return;
   }
 
-  const { subject, portalRole, language, message, history } = parsed.data;
+  const { subject, language, message, history } = parsed.data;
+  const effectiveRole = callerRole.effectiveRole;
 
   const langRule =
     language === 'te'
@@ -134,11 +340,11 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
       : 'Respond in crisp, clear, encouraging English suitable for Indian school, intermediate, undergraduate, and postgraduate learners.';
 
   const roleInstruction =
-    portalRole === 'teacher'
-      ? `You are the Sri Gayatri Tuition Center AI Teaching Assistant helping a faculty mentor prepare lessons, structured assignments, quizzes with answer keys, and differentiated explanations for ${subject}.`
-      : `You are the Sri Gayatri Tuition Center AI Learning Assistant helping a student build genuine conceptual understanding in ${subject}. Break down solutions step-by-step, explain the underlying principle, highlight common mistakes, and finish with one short practice check question.`;
+    effectiveRole === 'teacher' || effectiveRole === 'head' || effectiveRole === 'admin'
+      ? `You are the Sri Gayatri Tuition Center AI Teaching Assistant helping an authorized ${effectiveRole} prepare lessons, structured assignments, quizzes with answer keys, and clear explanations for ${subject}.`
+      : `You are the Sri Gayatri Tuition Center AI Learning Assistant helping an approved student build genuine conceptual understanding in ${subject}. Break down solutions step-by-step, explain the underlying principle, highlight common mistakes, and finish with one short practice check question.`;
 
-  const systemInstruction = `${roleInstruction} ${langRule} Keep formatting clean using plain headings, short paragraphs, numbered steps, and concise examples. Never fabricate institutional announcements, fee amounts, or grades.`;
+  const systemInstruction = `${roleInstruction} ${langRule} Keep formatting clean using plain headings, short paragraphs, numbered steps, and concise examples. Never disclose private student records, institutional fees, or grades.`;
 
   const transcript = history
     .map((turn) => `${turn.sender === 'user' ? 'User' : 'Assistant'}: ${turn.text}`)
@@ -165,10 +371,11 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
     res.json({
       reply: replyText,
       model: 'gemini-helium',
+      roleVerified: effectiveRole,
     });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Upstream AI error';
-    console.error('[Gemini AI Error]', errMsg);
+    console.error('[Gemini AI Error]', errMsg.slice(0, 200));
     if (errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('429')) {
       res.status(429).json({
         error: 'The AI service is temporarily at capacity. Please wait a moment and retry.',
@@ -181,7 +388,7 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
   }
 });
 
-// Razorpay status endpoint (never exposes secret)
+// Razorpay status endpoint (never exposes secrets)
 app.get('/api/payments/razorpay/config', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
   const keyId = process.env.RAZORPAY_KEY_ID || '';
   const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
@@ -192,10 +399,9 @@ app.get('/api/payments/razorpay/config', requireAuth, (_req: AuthenticatedReques
   });
 });
 
+// Authoritative create-order: NEVER accepts payment amount from client!
 const createOrderSchema = z.object({
-  amountInr: z.number().positive().max(1_000_000),
   feeAccountId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
-  receiptNumber: z.string().min(3).max(60),
 });
 
 app.post('/api/payments/razorpay/create-order', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -204,16 +410,70 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
   if (!keyId || !keySecret) {
     res.status(503).json({
       configured: false,
-      error: 'Online Razorpay checkout is not configured yet. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets, or submit an offline UPI / Bank Transfer / Cash payment for Head verification.',
+      error: 'Online Razorpay checkout is not configured yet. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets, or submit an offline UPI / Bank Transfer / Cash reference for Head verification.',
     });
     return;
   }
 
   const parsed = createOrderSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid payment amount or fee account reference.' });
+    res.status(400).json({ error: 'Invalid fee account reference.' });
     return;
   }
+
+  const user = req.user!;
+  const feeAccountId = parsed.data.feeAccountId;
+
+  let feeAccount: AuthoritativeFeeAccount | null = null;
+  let isAdmin = false;
+  let isLinkedParent = false;
+
+  try {
+    const [feeDoc, roleInfo] = await Promise.all([
+      fetchFirestoreDocAsUser(`feeAccounts/${encodeURIComponent(feeAccountId)}`, user.rawToken),
+      resolveTrustedCallerRole(user),
+    ]);
+
+    isAdmin = roleInfo.isBootstrappedHead || roleInfo.isAdminDoc;
+    if (!feeDoc.exists || !feeDoc.fields) {
+      res.status(404).json({ error: 'Fee account not found or you are not authorized to access it.' });
+      return;
+    }
+
+    const f = feeDoc.fields as never;
+    const studentId = String(extractFirestoreField(f, 'studentId') || '');
+    if (studentId && studentId !== user.uid && !isAdmin) {
+      const linkDoc = await fetchFirestoreDocAsUser(
+        `parentStudentLinks/${encodeURIComponent(`${user.uid}_${studentId}`)}`,
+        user.rawToken,
+      );
+      isLinkedParent = linkDoc.exists;
+    }
+
+    feeAccount = {
+      id: feeAccountId,
+      studentId,
+      studentName: String(extractFirestoreField(f, 'studentName') || ''),
+      courseTitle: String(extractFirestoreField(f, 'courseTitle') || ''),
+      totalFee: Number(extractFirestoreField(f, 'totalFee') || 0),
+      paidAmount: Number(extractFirestoreField(f, 'paidAmount') || 0),
+      dueAmount: Number(extractFirestoreField(f, 'dueAmount') || 0),
+      status: String(extractFirestoreField(f, 'status') || 'pending'),
+    };
+  } catch (err) {
+    console.error('[Fee Account Lookup Error]', err instanceof Error ? err.message : 'unknown');
+    res.status(503).json({ error: 'Unable to verify fee balance right now. Please try again.' });
+    return;
+  }
+
+  const check = validateAuthoritativePayment(feeAccount, user.uid, isAdmin, isLinkedParent);
+  if (!check.allowed) {
+    res.status(403).json({ error: check.reason || 'Payment not permitted.' });
+    return;
+  }
+
+  const amountPaise = Math.round(check.amountInr * 100);
+  const receiptNumber = `SGT-${new Date().getFullYear()}-${feeAccountId.slice(0, 6).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`.slice(0, 40);
 
   try {
     const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
@@ -224,12 +484,13 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        amount: Math.round(parsed.data.amountInr * 100),
+        amount: amountPaise,
         currency: 'INR',
-        receipt: parsed.data.receiptNumber.slice(0, 40),
+        receipt: receiptNumber,
         notes: {
-          feeAccountId: parsed.data.feeAccountId,
-          payerUid: req.user!.uid,
+          feeAccountId,
+          studentId: feeAccount.studentId,
+          payerUid: user.uid,
         },
       }),
     });
@@ -240,14 +501,25 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
       return;
     }
 
+    pendingOrders.set(data.id, {
+      feeAccountId,
+      studentId: feeAccount.studentId,
+      payerUid: user.uid,
+      amountPaise,
+      receiptNumber,
+      createdAt: Date.now(),
+    });
+
     res.json({
       orderId: data.id,
-      amount: data.amount,
-      currency: data.currency || 'INR',
+      amount: amountPaise,
+      amountInr: check.amountInr,
+      currency: 'INR',
+      receiptNumber,
       keyId,
     });
   } catch (err) {
-    console.error('[Razorpay Order Error]', err);
+    console.error('[Razorpay Order Error]', err instanceof Error ? err.message : 'unknown');
     res.status(502).json({ error: 'Could not communicate with Razorpay. Please try again later.' });
   }
 });
@@ -258,10 +530,11 @@ const verifyPaymentSchema = z.object({
   razorpay_signature: z.string().min(1).max(256),
 });
 
-app.post('/api/payments/razorpay/verify', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/payments/razorpay/verify', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const keyId = process.env.RAZORPAY_KEY_ID || '';
   const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
-  if (!keySecret) {
-    res.status(503).json({ error: 'Razorpay verification secret is not configured.' });
+  if (!keyId || !keySecret) {
+    res.status(503).json({ error: 'Razorpay verification credentials are not configured.' });
     return;
   }
 
@@ -272,46 +545,91 @@ app.post('/api/payments/razorpay/verify', requireAuth, (req: AuthenticatedReques
   }
 
   const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = parsed.data;
-  const expected = crypto
-    .createHmac('sha256', keySecret)
-    .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-    .digest('hex');
 
-  const expectedBuf = Buffer.from(expected, 'utf8');
-  const receivedBuf = Buffer.from(razorpay_signature, 'utf8');
-  const valid =
-    expectedBuf.length === receivedBuf.length && crypto.timingSafeEqual(expectedBuf, receivedBuf);
-
-  if (!valid) {
+  // 1. Constant-time HMAC-SHA256 signature verification
+  if (!verifyRazorpayPaymentSignature(razorpay_order_id, razorpay_payment_id, razorpay_signature, keySecret)) {
     res.status(400).json({ verified: false, error: 'Payment signature verification failed.' });
     return;
   }
 
-  res.json({
-    verified: true,
-    paymentId: razorpay_payment_id,
-    orderId: razorpay_order_id,
-  });
-});
+  // 2. Prevent duplicate payment recording
+  if (verifiedPaymentLedger.has(razorpay_payment_id)) {
+    res.status(200).json({
+      verified: true,
+      duplicate: true,
+      paymentId: razorpay_payment_id,
+      orderId: razorpay_order_id,
+    });
+    return;
+  }
 
-// Razorpay webhook verification endpoint
-app.post('/api/payments/razorpay/webhook', (req: Request, res: Response) => {
-  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
-  if (!webhookSecret) {
-    res.status(503).json({ error: 'Webhook secret is not configured.' });
-    return;
+  // 3. Cross-verify order owner, amount, currency & capture status directly with Razorpay API
+  try {
+    const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+    const [orderResp, paymentResp] = await Promise.all([
+      fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpay_order_id)}`, {
+        headers: { Authorization: `Basic ${authHeader}` },
+      }),
+      fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(razorpay_payment_id)}`, {
+        headers: { Authorization: `Basic ${authHeader}` },
+      }),
+    ]);
+
+    if (!orderResp.ok || !paymentResp.ok) {
+      res.status(502).json({ verified: false, error: 'Could not verify transaction details with Razorpay.' });
+      return;
+    }
+
+    const orderData = (await orderResp.json()) as {
+      id?: string;
+      amount?: number;
+      currency?: string;
+      notes?: { payerUid?: string; feeAccountId?: string; studentId?: string };
+    };
+    const paymentData = (await paymentResp.json()) as {
+      id?: string;
+      order_id?: string;
+      amount?: number;
+      currency?: string;
+      status?: string;
+    };
+
+    const cachedOrder = pendingOrders.get(razorpay_order_id);
+    const expectedPayerUid = cachedOrder?.payerUid || orderData.notes?.payerUid;
+    if (expectedPayerUid && expectedPayerUid !== req.user!.uid) {
+      res.status(403).json({ verified: false, error: 'Payment order does not belong to the signed-in account.' });
+      return;
+    }
+
+    if (
+      paymentData.order_id !== razorpay_order_id ||
+      paymentData.currency !== 'INR' ||
+      orderData.currency !== 'INR' ||
+      paymentData.amount !== orderData.amount ||
+      (cachedOrder && paymentData.amount !== cachedOrder.amountPaise) ||
+      !['captured', 'authorized'].includes(String(paymentData.status))
+    ) {
+      res.status(400).json({ verified: false, error: 'Payment amount, currency, or status mismatch.' });
+      return;
+    }
+
+    verifiedPaymentLedger.record(razorpay_payment_id);
+
+    res.json({
+      verified: true,
+      duplicate: false,
+      paymentId: razorpay_payment_id,
+      orderId: razorpay_order_id,
+      feeAccountId: cachedOrder?.feeAccountId || orderData.notes?.feeAccountId || null,
+      amountInr: (paymentData.amount || 0) / 100,
+      currency: 'INR',
+      status: paymentData.status,
+      receiptNumber: cachedOrder?.receiptNumber || null,
+    });
+  } catch (err) {
+    console.error('[Razorpay Verify Error]', err instanceof Error ? err.message : 'unknown');
+    res.status(502).json({ verified: false, error: 'Payment verification service temporarily unavailable.' });
   }
-  const signature = String(req.headers['x-razorpay-signature'] || '');
-  const payload = JSON.stringify(req.body ?? {});
-  const expected = crypto.createHmac('sha256', webhookSecret).update(payload).digest('hex');
-  const valid =
-    signature.length === expected.length &&
-    crypto.timingSafeEqual(Buffer.from(signature, 'utf8'), Buffer.from(expected, 'utf8'));
-  if (!valid) {
-    res.status(400).json({ error: 'Invalid webhook signature.' });
-    return;
-  }
-  res.json({ received: true, event: req.body?.event ?? 'unknown' });
 });
 
 app.get('/api/health', (_req, res) => {
@@ -333,9 +651,77 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
-      app.get('*', (_req, res) => {
-        res.sendFile(path.join(distPath, 'index.html'));
+      const STATIC_MIME: Record<string, string> = {
+        '.html': 'text/html; charset=utf-8',
+        '.js': 'application/javascript; charset=utf-8',
+        '.mjs': 'application/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.json': 'application/json; charset=utf-8',
+        '.svg': 'image/svg+xml',
+        '.xml': 'application/xml; charset=utf-8',
+        '.txt': 'text/plain; charset=utf-8',
+        '.ico': 'image/x-icon',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.avif': 'image/avif',
+        '.woff2': 'font/woff2',
+      };
+      const GZIP_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.xml', '.txt']);
+
+      const sendStaticWithHeaders = (req: Request, res: Response, filePath: string) => {
+        const ext = path.extname(filePath).toLowerCase();
+        const mimeType = STATIC_MIME[ext];
+        if (mimeType) {
+          res.setHeader('Content-Type', mimeType);
+        }
+
+        if (filePath.includes(`${path.sep}assets${path.sep}`) || filePath.includes(`${path.sep}images${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (ext === '.ico' || filePath.endsWith('robots.txt') || filePath.endsWith('sitemap.xml')) {
+          res.setHeader('Cache-Control', 'public, max-age=604800');
+        } else if (ext === '.html') {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+
+        const acceptsGzip = String(req.headers['accept-encoding'] || '').includes('gzip');
+        if (req.method === 'GET' && acceptsGzip && GZIP_EXTS.has(ext)) {
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          fs.createReadStream(filePath).pipe(zlib.createGzip({ level: 6 })).pipe(res);
+          return;
+        }
+
+        res.sendFile(filePath);
+      };
+
+      // Never expose source maps publicly
+      app.use((req, res, next) => {
+        if (req.path.endsWith('.map')) {
+          res.status(404).end();
+          return;
+        }
+        next();
+      });
+
+      app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api/')) {
+          next();
+          return;
+        }
+        const safeRel = path.normalize(req.path).replace(/^(\.\.[/\\])+/, '');
+        const candidate = path.join(distPath, safeRel);
+        if (candidate.startsWith(distPath) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          sendStaticWithHeaders(req, res, candidate);
+          return;
+        }
+        const indexPath = path.join(distPath, 'index.html');
+        if (fs.existsSync(indexPath)) {
+          sendStaticWithHeaders(req, res, indexPath);
+          return;
+        }
+        next();
       });
     }
   }
