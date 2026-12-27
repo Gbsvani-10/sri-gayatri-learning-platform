@@ -24,6 +24,7 @@ import {
   consumeDurableRateLimit,
   createPaymentOrderRecord,
   DurableStoreUnavailableError,
+  getAdminFirestoreIfConfigured,
   getPaymentOrderRecord,
   PaymentLedgerError,
   probeDurableStore,
@@ -994,6 +995,60 @@ app.post('/api/payments/razorpay/verify', requireAuth, async (req: Authenticated
       reason: err instanceof Error ? err.message : 'unknown',
     });
     res.status(502).json({ verified: false, error: 'Payment verification service temporarily unavailable.' });
+  }
+});
+
+// Read-only public teacher directory proxy.
+// Avoids browser console 403 errors when deployed Firestore rules do not yet permit
+// unauthenticated collection queries, and strictly projects only approved public fields.
+app.get('/api/public-teachers', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+  try {
+    const storeStatus = await probeDurableStore(adminApp);
+    if (!storeStatus.available) {
+      res.status(200).json({ teachers: [] });
+      return;
+    }
+    const db = getAdminFirestoreIfConfigured(adminApp);
+    if (!db) {
+      res.status(200).json({ teachers: [] });
+      return;
+    }
+    const snap = await db
+      .collection('teacherProfilesPublic')
+      .where('isPublic', '==', true)
+      .where('approvalStatus', '==', 'approved')
+      .where('publicationConsent', '==', true)
+      .limit(12)
+      .get();
+
+    const teachers = snap.docs
+      .map((doc) => {
+        const d = doc.data() as Record<string, unknown>;
+        if (d.isPublic !== true || d.approvalStatus !== 'approved' || d.publicationConsent !== true) {
+          return null;
+        }
+        return {
+          id: doc.id,
+          displayName: typeof d.displayName === 'string' && d.displayName.trim() ? d.displayName : 'Faculty Member',
+          photoUrl: typeof d.photoUrl === 'string' && d.photoUrl.startsWith('https://') ? d.photoUrl : undefined,
+          qualifications: typeof d.qualifications === 'string' ? d.qualifications : '',
+          experience: typeof d.experience === 'string' ? d.experience : '',
+          subjects: Array.isArray(d.subjects) ? d.subjects.filter((s): s is string => typeof s === 'string' && s.length > 0) : [],
+          educationLevels: Array.isArray(d.educationLevels)
+            ? d.educationLevels.filter((l): l is string => typeof l === 'string' && l.length > 0)
+            : [],
+          methodology: typeof d.methodology === 'string' ? d.methodology : '',
+        };
+      })
+      .filter((t): t is NonNullable<typeof t> => t !== null);
+
+    res.status(200).json({ teachers });
+  } catch (err) {
+    logStructured('warn', 'public_teachers_read_unavailable', {
+      reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+    });
+    res.status(200).json({ teachers: [] });
   }
 });
 

@@ -19,12 +19,37 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+        },
+      },
+      // Inlines the single compiled stylesheet into dist/index.html to eliminate
+      // the render-blocking CSS round trip on cold mobile loads (CSP allows 'unsafe-inline').
+      {
+        name: 'inline-app-css',
+        apply: 'build',
+        enforce: 'post',
+        generateBundle(_options, bundle) {
+          const htmlEntry = bundle['index.html'];
+          if (!htmlEntry || htmlEntry.type !== 'asset' || typeof htmlEntry.source !== 'string') {
+            return;
+          }
+          let html = htmlEntry.source;
+          html = html.replace(
+            /<link\s+rel="stylesheet"\s+crossorigin\s+href="\/(assets\/[^"]+\.css)">/g,
+            (match, cssFile: string) => {
+              const cssAsset = bundle[cssFile];
+              if (cssAsset && cssAsset.type === 'asset' && typeof cssAsset.source === 'string') {
+                return `<style>${cssAsset.source}</style>`;
+              }
+              return match;
+            },
+          );
+          htmlEntry.source = html;
         },
       },
     ],
@@ -36,7 +61,7 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
@@ -66,9 +91,6 @@ export default defineConfig(() => {
                 id.includes('node_modules/react-router')
               ) {
                 return 'vendor-react';
-              }
-              if (id.includes('node_modules/lucide-react/')) {
-                return 'vendor-icons';
               }
             }
             return undefined;

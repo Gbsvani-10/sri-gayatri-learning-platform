@@ -201,9 +201,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshSettings = useCallback(async () => {
     try {
       const next = await fetchPublicSettingsRest();
-      setSettings(next);
+      setSettings((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
     } catch {
-      setSettings(DEFAULT_CENTRE_SETTINGS);
+      setSettings((prev) =>
+        JSON.stringify(prev) === JSON.stringify(DEFAULT_CENTRE_SETTINGS) ? prev : DEFAULT_CENTRE_SETTINGS,
+      );
     }
   }, []);
 

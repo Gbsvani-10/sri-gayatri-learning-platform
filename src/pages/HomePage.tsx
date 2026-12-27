@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, BookOpen, Users, HelpCircle, Calendar, ChevronDown, GraduationCap } from 'lucide-react';
-import firebaseConfig from '../../firebase-applet-config.json';
 import { PublicLayout } from '../components/PublicLayout';
 import { SmartImage } from '../components/BrandMark';
 import { useAuth } from '../context/AuthContext';
 import {
   computeAvailableSeats,
   getAdmissionBadgeMeta,
-  isTeacherProfilePubliclyEligible,
   resolveAdmissionStatus,
 } from '../lib/admissions';
 import { CATALOG_FALLBACK_COURSES, LEVEL_LABELS, RESPONSIVE_MEDIA, formatCourseFee } from '../lib/constants';
@@ -100,62 +98,11 @@ interface PublicTeacherCard {
   methodology: string;
 }
 
-type RestValue = {
-  stringValue?: string;
-  booleanValue?: boolean;
-  arrayValue?: { values?: Array<{ stringValue?: string }> };
-};
-
-function readRestStrArray(field?: RestValue): string[] {
-  return (field?.arrayValue?.values ?? [])
-    .map((v) => v.stringValue)
-    .filter((v): v is string => typeof v === 'string' && v.length > 0);
-}
-
-async function fetchPublicTeachersRest(): Promise<PublicTeacherCard[]> {
-  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents:runQuery`;
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: 'teacherProfilesPublic' }],
-        where: {
-          compositeFilter: {
-            op: 'AND',
-            filters: [
-              { fieldFilter: { field: { fieldPath: 'isPublic' }, op: 'EQUAL', value: { booleanValue: true } } },
-              { fieldFilter: { field: { fieldPath: 'approvalStatus' }, op: 'EQUAL', value: { stringValue: 'approved' } } },
-              { fieldFilter: { field: { fieldPath: 'publicationConsent' }, op: 'EQUAL', value: { booleanValue: true } } },
-            ],
-          },
-        },
-        limit: 12,
-      },
-    }),
-  });
+async function fetchPublicTeachers(): Promise<PublicTeacherCard[]> {
+  const resp = await fetch('/api/public-teachers', { method: 'GET' });
   if (!resp.ok) return [];
-  const rows = (await resp.json()) as Array<{ document?: { name: string; fields?: Record<string, RestValue> } }>;
-  return rows
-    .filter((r) => r.document?.fields)
-    .map((r) => {
-      const f = r.document!.fields!;
-      const parts = r.document!.name.split('/');
-      return {
-        id: parts[parts.length - 1] || '',
-        isPublic: f.isPublic?.booleanValue === true,
-        approvalStatus: f.approvalStatus?.stringValue || '',
-        publicationConsent: f.publicationConsent?.booleanValue === true,
-        displayName: f.displayName?.stringValue || 'Faculty Member',
-        photoUrl: f.photoUrl?.stringValue || undefined,
-        qualifications: f.qualifications?.stringValue || '',
-        experience: f.experience?.stringValue || '',
-        subjects: readRestStrArray(f.subjects),
-        educationLevels: readRestStrArray(f.educationLevels) as EducationLevel[],
-        methodology: f.methodology?.stringValue || '',
-      };
-    })
-    .filter((t) => t.id.length > 0 && isTeacherProfilePubliclyEligible(t));
+  const data = (await resp.json()) as { teachers?: PublicTeacherCard[] };
+  return Array.isArray(data.teachers) ? data.teachers : [];
 }
 
 export function HomePage() {
@@ -180,7 +127,7 @@ export function HomePage() {
   useEffect(() => {
     let active = true;
     const load = () => {
-      void fetchPublicTeachersRest()
+      void fetchPublicTeachers()
         .then((list) => {
           if (active) setTeachers(list);
         })
@@ -189,10 +136,25 @@ export function HomePage() {
           if (active) setTeachersLoaded(true);
         });
     };
-    const timer = window.setTimeout(load, 800);
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | undefined;
+    let timerId: number | undefined;
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(load, { timeout: 3000 });
+    } else {
+      timerId = window.setTimeout(load, 2500);
+    }
     return () => {
       active = false;
-      window.clearTimeout(timer);
+      if (idleId !== undefined && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
     };
   }, []);
 
@@ -242,13 +204,13 @@ export function HomePage() {
                 className="inline-flex items-center gap-2 px-6 py-3 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] transition-colors whitespace-nowrap"
               >
                 <Calendar className="w-4 h-4 text-[#C8A24A]" />
-                <span>{badgeMeta.ctaLabel}</span>
+                {badgeMeta.ctaLabel}
               </Link>
               <Link
                 to="/get-started"
                 className="inline-flex items-center gap-2 px-6 py-3 text-sm font-medium text-[#0B1F3A] bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
               >
-                <span>Portal Sign In</span>
+                Portal Sign In
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
@@ -302,7 +264,7 @@ export function HomePage() {
       </section>
 
       {/* About / Heritage Section */}
-      <section className="max-w-7xl mx-auto px-5 sm:px-8 pb-20">
+      <section className="cv-auto max-w-7xl mx-auto px-5 sm:px-8 pb-20">
         <div className="bg-white border border-slate-200 rounded-2xl p-8 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-7 space-y-3">
             <p className="text-xs font-medium text-[#8A6A1E]">Our Heritage · Approx. 1995–2012</p>
@@ -316,7 +278,7 @@ export function HomePage() {
               The centre is currently closed and reopening has not yet been decided. This website honours that legacy while providing a structured registration and management platform if classes ever resume.
             </p>
             <Link to="/about" className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1D4ED8] hover:text-[#0B1F3A] pt-1">
-              <span>Read our full story</span>
+              Read our full story
               <ArrowRight className="w-4 h-4" />
             </Link>
           </div>
@@ -346,7 +308,7 @@ export function HomePage() {
       </section>
 
       {/* Education Levels */}
-      <section className="bg-white border-y border-slate-200 py-20">
+      <section className="cv-auto bg-white border-y border-slate-200 py-20">
         <div className="max-w-7xl mx-auto px-5 sm:px-8">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
             <div>
@@ -362,7 +324,7 @@ export function HomePage() {
               to="/courses"
               className="inline-flex items-center gap-1.5 text-sm font-medium text-[#1D4ED8] hover:text-[#0B1F3A] whitespace-nowrap"
             >
-              <span>View all courses</span>
+              View all courses
               <ArrowRight className="w-4 h-4" />
             </Link>
           </div>
@@ -377,8 +339,7 @@ export function HomePage() {
                 <div>
                   <p className="text-xs text-slate-500 mb-3">
                     <span className="font-mono text-[#8A6A1E]">{lvl.number}</span>
-                    {' · '}
-                    <span>{lvl.subtitle}</span>
+                    {` · ${lvl.subtitle}`}
                   </p>
                   <h3 className="font-display text-2xl font-semibold text-[#0B1F3A] group-hover:text-[#1D4ED8] transition-colors">
                     {lvl.title}
@@ -388,7 +349,7 @@ export function HomePage() {
                   </p>
                 </div>
                 <span className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-[#0B1F3A]">
-                  <span>Explore curriculum</span>
+                  Explore curriculum
                   <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
                 </span>
               </Link>
@@ -398,7 +359,7 @@ export function HomePage() {
       </section>
 
       {/* Teaching Methodology: Historical vs Potential Future Services */}
-      <section className="max-w-7xl mx-auto px-5 sm:px-8 py-20">
+      <section className="cv-auto max-w-7xl mx-auto px-5 sm:px-8 py-20">
         <div className="mb-10 max-w-2xl">
           <p className="text-xs font-medium text-[#8A6A1E] mb-2">Teaching Methodology</p>
           <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1F3A] [text-wrap:balance]">
@@ -455,7 +416,7 @@ export function HomePage() {
                 <h3 className="font-display text-xl font-semibold text-[#0B1F3A]">One-on-One Personal Mentorship</h3>
               </div>
               <Link to="/individual-learning" className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-[#1D4ED8] hover:text-[#0B1F3A]">
-                <span>Learn more</span>
+                Explore individual learning
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
@@ -479,7 +440,7 @@ export function HomePage() {
                 <h3 className="font-display text-xl font-semibold text-[#0B1F3A]">Focused Small Batches</h3>
               </div>
               <Link to="/group-learning" className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-[#1D4ED8] hover:text-[#0B1F3A]">
-                <span>Explore group batches</span>
+                Explore group batches
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
@@ -488,7 +449,7 @@ export function HomePage() {
       </section>
 
       {/* Meet Our Teachers (Public Approved Profiles Only) */}
-      <section className="bg-white border-y border-slate-200 py-20">
+      <section className="cv-auto bg-white border-y border-slate-200 py-20">
         <div className="max-w-7xl mx-auto px-5 sm:px-8">
           <div className="max-w-2xl mb-10">
             <p className="text-xs font-medium text-[#8A6A1E] mb-2">Faculty</p>
@@ -547,7 +508,7 @@ export function HomePage() {
       </section>
 
       {/* Representative Courses Preview */}
-      <section className="max-w-7xl mx-auto px-5 sm:px-8 py-20">
+      <section className="cv-auto max-w-7xl mx-auto px-5 sm:px-8 py-20">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10">
           <div>
             <p className="text-xs font-medium text-[#8A6A1E] mb-2">Course Directory</p>
@@ -598,7 +559,7 @@ export function HomePage() {
       </section>
 
       {/* Parent & Student Portal Experience + FAQs */}
-      <section className="bg-white border-t border-slate-200 py-20">
+      <section className="cv-auto bg-white border-t border-slate-200 py-20">
         <div className="max-w-7xl mx-auto px-5 sm:px-8 grid grid-cols-1 lg:grid-cols-12 gap-12">
           <div className="lg:col-span-5 space-y-4">
             <p className="text-xs font-medium text-[#8A6A1E]">Parent &amp; Student Experience</p>
@@ -610,7 +571,7 @@ export function HomePage() {
             </p>
             <div className="flex items-center gap-2 text-xs text-slate-500 pt-2">
               <HelpCircle className="w-4 h-4 text-[#8A6A1E]" />
-              <span>Common questions answered on the right.</span>
+              Common questions answered on the right.
             </div>
           </div>
 
@@ -618,7 +579,7 @@ export function HomePage() {
             {FAQS.map((item) => (
               <details key={item.q} className="group p-5">
                 <summary className="flex items-center justify-between gap-4 cursor-pointer list-none font-medium text-sm text-[#0B1F3A]">
-                  <span>{item.q}</span>
+                  {item.q}
                   <ChevronDown className="w-4 h-4 text-slate-500 shrink-0 transition-transform group-open:rotate-180" />
                 </summary>
                 <p className="mt-3 text-sm text-slate-600 leading-relaxed">{item.a}</p>
@@ -629,7 +590,7 @@ export function HomePage() {
       </section>
 
       {/* Quiet Conversion Callout */}
-      <section className="max-w-7xl mx-auto px-5 sm:px-8 pt-16">
+      <section className="cv-auto max-w-7xl mx-auto px-5 sm:px-8 pt-16">
         <div className="bg-[#0B1F3A] text-white rounded-2xl p-8 sm:p-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-8">
             <h2 className="font-display text-3xl sm:text-4xl font-semibold [text-wrap:balance]">

@@ -153,9 +153,10 @@ export function CoursesPage() {
                   <div className="flex items-center gap-2 shrink-0">
                     <Link
                       to={`/programs/${course.level}`}
+                      aria-label={`View ${course.title} details`}
                       className="px-3 py-2 text-xs font-medium text-[#1D4ED8] hover:text-[#0B1F3A] whitespace-nowrap"
                     >
-                      Details
+                      View program
                     </Link>
                     <Link
                       to={badgeMeta.ctaHref}

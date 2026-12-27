@@ -24,7 +24,7 @@ export const RESPONSIVE_MEDIA: Record<string, ResponsiveImageAsset> = {
       '/images/hero-campus-480.webp 480w, /images/hero-campus-800.webp 800w, /images/hero-campus-1200.webp 1200w',
     avifSrcSet:
       '/images/hero-campus-480.avif 480w, /images/hero-campus-800.avif 800w, /images/hero-campus-1200.avif 1200w',
-    sizes: '(max-width: 1023px) 100vw, 50vw',
+    sizes: '(max-width: 639px) calc(100vw - 40px), (max-width: 1023px) calc(100vw - 64px), 50vw',
   },
   individualMentorship: {
     name: 'individual-mentorship',
@@ -36,7 +36,7 @@ export const RESPONSIVE_MEDIA: Record<string, ResponsiveImageAsset> = {
       '/images/individual-mentorship-480.webp 480w, /images/individual-mentorship-800.webp 800w, /images/individual-mentorship-960.webp 960w',
     avifSrcSet:
       '/images/individual-mentorship-480.avif 480w, /images/individual-mentorship-800.avif 800w, /images/individual-mentorship-960.avif 960w',
-    sizes: '(max-width: 1023px) 100vw, 58vw',
+    sizes: '(max-width: 639px) calc(100vw - 40px), (max-width: 1023px) calc(100vw - 64px), 58vw',
   },
   groupSeminar: {
     name: 'group-seminar',
@@ -48,7 +48,7 @@ export const RESPONSIVE_MEDIA: Record<string, ResponsiveImageAsset> = {
       '/images/group-seminar-480.webp 480w, /images/group-seminar-800.webp 800w, /images/group-seminar-960.webp 960w',
     avifSrcSet:
       '/images/group-seminar-480.avif 480w, /images/group-seminar-800.avif 800w, /images/group-seminar-960.avif 960w',
-    sizes: '(max-width: 1023px) 100vw, 42vw',
+    sizes: '(max-width: 639px) calc(100vw - 40px), (max-width: 1023px) calc(100vw - 64px), 42vw',
   },
   academicLibrary: {
     name: 'academic-library',
@@ -60,7 +60,7 @@ export const RESPONSIVE_MEDIA: Record<string, ResponsiveImageAsset> = {
       '/images/academic-library-480.webp 480w, /images/academic-library-800.webp 800w, /images/academic-library-960.webp 960w',
     avifSrcSet:
       '/images/academic-library-480.avif 480w, /images/academic-library-800.avif 800w, /images/academic-library-960.avif 960w',
-    sizes: '(max-width: 1023px) 100vw, 50vw',
+    sizes: '(max-width: 639px) calc(100vw - 40px), (max-width: 1023px) calc(100vw - 64px), 50vw',
   },
   scienceFoundation: {
     name: 'science-foundation',
@@ -72,7 +72,7 @@ export const RESPONSIVE_MEDIA: Record<string, ResponsiveImageAsset> = {
       '/images/science-foundation-480.webp 480w, /images/science-foundation-800.webp 800w, /images/science-foundation-960.webp 960w',
     avifSrcSet:
       '/images/science-foundation-480.avif 480w, /images/science-foundation-800.avif 800w, /images/science-foundation-960.avif 960w',
-    sizes: '(max-width: 767px) 100vw, 28vw',
+    sizes: '(max-width: 767px) calc(100vw - 40px), 28vw',
   },
 };
 
