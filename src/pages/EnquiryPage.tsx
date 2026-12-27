@@ -268,38 +268,20 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
           const apiData = (await apiResp.json()) as { enquiryCode?: string };
           recordSubmission(fingerprint);
           setReferenceCode(apiData.enquiryCode || code);
-        } else if (apiResp.status === 429 || apiResp.status === 400) {
+        } else if (apiResp.status === 429 || apiResp.status === 400 || apiResp.status === 403) {
           const apiErr = (await apiResp.json().catch(() => ({}))) as { error?: string };
-          setError(apiErr.error || 'A similar submission was already received recently. Please wait before trying again.');
+          setError(apiErr.error || 'Unable to accept this enquiry right now. Please check your details or try again later.');
           return;
         } else if (apiResp.status === 503) {
-          const apiErr = (await apiResp.json().catch(() => ({}))) as { code?: string };
-          if (apiErr.code === 'DURABLE_STORE_UNAVAILABLE') {
-            await addDoc(collection(db, 'enquiries'), {
-              enquiryCode: code,
-              fullName: data.studentName,
-              ...(data.parentName ? { parentName: data.parentName } : {}),
-              ...(data.email ? { email: data.email } : {}),
-              phone: data.contactPhone,
-              educationLevel: data.educationLevel,
-              ...(data.currentClass ? { currentClass: data.currentClass } : {}),
-              subject: data.subjectsInterested,
-              preferredLanguage: data.preferredLanguage,
-              learningMode: data.learningMode,
-              learningMethod: data.learningMethod,
-              consentToContact: true,
-              consentRecordedAt: serverTimestamp(),
-              message: data.message || 'Interest registration submitted via website.',
-              status: 'new',
-              createdAt: serverTimestamp(),
-            });
-            recordSubmission(fingerprint);
-            setReferenceCode(code);
-          } else {
-            throw new Error('Enquiry service unavailable');
-          }
+          const apiErr = (await apiResp.json().catch(() => ({}))) as { error?: string };
+          setError(
+            apiErr.error ||
+              'Our enquiry protection service is temporarily unavailable. Your submission was not saved — please try again shortly.',
+          );
+          return;
         } else {
-          throw new Error('Enquiry submission failed');
+          setError('Unable to submit your enquiry right now. Please wait a moment and retry.');
+          return;
         }
       }
 

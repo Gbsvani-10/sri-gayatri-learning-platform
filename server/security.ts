@@ -278,8 +278,27 @@ export function normalizeEnquiryDedupKey(input: {
   return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 32);
 }
 
-export function hashClientKey(raw: string): string {
-  return crypto.createHash('sha256').update(raw || 'unknown').digest('hex').slice(0, 24);
+export function hashClientKey(raw: string, salt: string = ''): string {
+  const input = salt ? `${salt}:${raw || 'unknown'}` : raw || 'unknown';
+  return crypto.createHash('sha256').update(input).digest('hex').slice(0, 24);
+}
+
+export function computeRateLimitBucketKey(
+  scope: string,
+  rawIdentifier: string,
+  salt: string,
+  windowMs: number,
+  now: number = Date.now(),
+): { bucketId: string; windowStartMs: number; expiresAtMs: number } {
+  const safeScope = scope.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const windowStartMs = Math.floor(now / windowMs) * windowMs;
+  const expiresAtMs = windowStartMs + windowMs * 2;
+  const hashedId = hashClientKey(`${safeScope}|${windowStartMs}|${rawIdentifier || 'unknown'}`, salt);
+  return {
+    bucketId: `${safeScope}_${hashedId}`,
+    windowStartMs,
+    expiresAtMs,
+  };
 }
 
 // Helper to parse Firestore REST document fields safely without extra dependencies

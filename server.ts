@@ -10,7 +10,6 @@ import { getAuth } from 'firebase-admin/auth';
 import { z } from 'zod';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import {
-  SlidingWindowRateLimiter,
   authorizeAiRole,
   extractFirestoreField,
   hashClientKey,
@@ -22,6 +21,7 @@ import {
   type TrustedProfileSnapshot,
 } from './server/security.ts';
 import {
+  consumeDurableRateLimit,
   createPaymentOrderRecord,
   DurableStoreUnavailableError,
   getPaymentOrderRecord,
@@ -122,11 +122,39 @@ const geminiClient = process.env.GEMINI_API_KEY
     })
   : null;
 
-const aiMinuteLimiter = new SlidingWindowRateLimiter(60_000, 15);
-const aiDailyLimiter = new SlidingWindowRateLimiter(24 * 60 * 60 * 1000, 120);
-const paymentOrderLimiter = new SlidingWindowRateLimiter(60_000, 10);
-const enquiryMinuteLimiter = new SlidingWindowRateLimiter(60_000, 5);
-const enquiryHourlyLimiter = new SlidingWindowRateLimiter(60 * 60 * 1000, 20);
+// Salted hash seed for distributed rate limit keys (never stores raw IPs or emails in Firestore)
+const RATE_LIMIT_SALT = process.env.RATE_LIMIT_SALT || firebaseConfig.projectId;
+
+async function enforceDistributedRateLimit(
+  res: Response,
+  checks: Array<{ scope: string; identifier: string; windowMs: number; maxRequests: number }>,
+  exceededMessage: string,
+): Promise<boolean> {
+  try {
+    for (const check of checks) {
+      const result = await consumeDurableRateLimit(adminApp, {
+        ...check,
+        salt: RATE_LIMIT_SALT,
+      });
+      if (!result.allowed) {
+        res.setHeader('Retry-After', String(result.retryAfterSeconds));
+        res.status(429).json({ error: exceededMessage, retryAfterSeconds: result.retryAfterSeconds });
+        return false;
+      }
+    }
+    return true;
+  } catch (err) {
+    if (err instanceof DurableStoreUnavailableError) {
+      logStructured('error', 'distributed_rate_limit_unavailable', { reason: err.message });
+      res.status(503).json({
+        error: 'Request protection service is temporarily unavailable. Please try again shortly.',
+        code: 'DURABLE_STORE_UNAVAILABLE',
+      });
+      return false;
+    }
+    throw err;
+  }
+}
 
 /**
  * CRITICAL: Register Razorpay webhook with express.raw() BEFORE express.json()
@@ -400,12 +428,15 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
     return;
   }
 
-  if (!aiMinuteLimiter.allow(user.uid) || !aiDailyLimiter.allow(user.uid)) {
-    res.status(429).json({
-      error: 'You have reached the usage limit for AI tutoring requests. Please wait before asking again.',
-    });
-    return;
-  }
+  const aiAllowed = await enforceDistributedRateLimit(
+    res,
+    [
+      { scope: 'ai_min', identifier: user.uid, windowMs: 60_000, maxRequests: 15 },
+      { scope: 'ai_day', identifier: user.uid, windowMs: 24 * 60 * 60 * 1000, maxRequests: 120 },
+    ],
+    'You have reached the usage limit for AI tutoring requests. Please wait before asking again.',
+  );
+  if (!aiAllowed) return;
 
   if (!process.env.GEMINI_API_KEY || !geminiClient) {
     res.status(503).json({
@@ -545,13 +576,16 @@ const publicEnquirySchema = z.object({
 });
 
 app.post('/api/enquiries', async (req: Request, res: Response) => {
-  const clientKey = hashClientKey(String(req.ip || req.headers['x-forwarded-for'] || 'anon'));
-  if (!enquiryMinuteLimiter.allow(clientKey) || !enquiryHourlyLimiter.allow(clientKey)) {
-    res.status(429).json({
-      error: 'Too many enquiry submissions from this network. Please wait before submitting again.',
-    });
-    return;
-  }
+  const clientKey = hashClientKey(String(req.ip || req.headers['x-forwarded-for'] || 'anon'), RATE_LIMIT_SALT);
+  const allowed = await enforceDistributedRateLimit(
+    res,
+    [
+      { scope: 'enq_min', identifier: clientKey, windowMs: 60_000, maxRequests: 5 },
+      { scope: 'enq_hr', identifier: clientKey, windowMs: 60 * 60 * 1000, maxRequests: 20 },
+    ],
+    'Too many enquiry submissions from this network. Please wait before submitting again.',
+  );
+  if (!allowed) return;
 
   const parsed = publicEnquirySchema.safeParse(req.body);
   if (!parsed.success) {
@@ -597,6 +631,12 @@ app.post('/api/enquiries', async (req: Request, res: Response) => {
         message: d.message || 'Interest registration submitted via website.',
       },
     });
+    if (result.interestDisabled) {
+      res.status(403).json({
+        error: 'Interest registration is currently paused by the Tuition Center Head.',
+      });
+      return;
+    }
     if (result.duplicate) {
       res.status(429).json({
         error: 'A similar enquiry was already received recently. Please wait a few minutes before submitting again.',
@@ -607,7 +647,7 @@ app.post('/api/enquiries', async (req: Request, res: Response) => {
   } catch (err) {
     if (err instanceof DurableStoreUnavailableError) {
       res.status(503).json({
-        error: 'Server-side enquiry protection is unavailable in this environment.',
+        error: 'Server-side enquiry protection is temporarily unavailable. Your submission was not saved — please try again shortly.',
         code: 'DURABLE_STORE_UNAVAILABLE',
       });
       return;
@@ -668,10 +708,12 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
   }
 
   const user = req.user!;
-  if (!paymentOrderLimiter.allow(user.uid)) {
-    res.status(429).json({ error: 'Too many payment attempts. Please wait a minute before retrying.' });
-    return;
-  }
+  const payAllowed = await enforceDistributedRateLimit(
+    res,
+    [{ scope: 'pay_order_min', identifier: user.uid, windowMs: 60_000, maxRequests: 10 }],
+    'Too many payment attempts. Please wait a minute before retrying.',
+  );
+  if (!payAllowed) return;
   const feeAccountId = parsed.data.feeAccountId;
 
   let feeAccount: AuthoritativeFeeAccount | null = null;
@@ -964,7 +1006,11 @@ app.get('/api/health', async (_req, res) => {
   if (!geminiConfigured) configWarnings.push('GEMINI_API_KEY missing');
   if (!razorpayKeysConfigured) configWarnings.push('Razorpay API keys missing');
   if (!razorpayWebhookConfigured) configWarnings.push('RAZORPAY_WEBHOOK_SECRET missing');
-  if (!storeStatus.available) configWarnings.push('Firestore Admin durable store unavailable (online payments & server enquiry dedup fail closed)');
+  if (!storeStatus.available) {
+    configWarnings.push(
+      'Firestore Admin durable store unavailable (online payments, distributed rate limiting, and enquiry dedup fail closed)',
+    );
+  }
 
   res.json({
     status: 'ok',
@@ -974,6 +1020,7 @@ app.get('/api/health', async (_req, res) => {
     razorpayWebhookConfigured,
     durablePaymentStoreConfigured: storeStatus.configured,
     durablePaymentStoreAvailable: storeStatus.available,
+    distributedRateLimiterAvailable: storeStatus.available,
     configWarnings,
   });
 });

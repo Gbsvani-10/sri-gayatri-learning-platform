@@ -675,12 +675,13 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Enquiries: public create only when interest registration is enabled; admin read/manage
+    // Enquiries: public submissions MUST go through backend POST /api/enquiries (durable rate limit + dedup).
+    // Direct client creation is restricted strictly to authorized admins.
     match /enquiries/{enquiryId} {
       allow get: if isValidId(enquiryId) && isAdmin();
       allow list: if isAdmin();
       allow create: if isValidId(enquiryId) &&
-        isInterestEnabled() &&
+        isAdmin() &&
         isValidEnquiry(incoming()) &&
         incoming().status == 'new' &&
         incoming().createdAt == request.time;
@@ -798,6 +799,10 @@ service cloud.firestore {
     }
 
     match /enquiryDedup/{dedupId} {
+      allow read, write: if false;
+    }
+
+    match /rateLimits/{bucketId} {
       allow read, write: if false;
     }
 

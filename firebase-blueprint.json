@@ -453,6 +453,18 @@
       },
       "required": ["eventId", "eventType", "outcome"]
     },
+    "RateLimitBucket": {
+      "title": "RateLimitBucket",
+      "description": "Server-only distributed rate limiting counter keyed by salted hash without raw IP or PII.",
+      "type": "object",
+      "properties": {
+        "scope": { "type": "string", "maxLength": 64 },
+        "count": { "type": "number" },
+        "windowStartMs": { "type": "number" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["scope", "count", "windowStartMs", "expiresAt"]
+    },
     "TeacherRate": {
       "title": "TeacherRate",
       "description": "Compensation rate card configured per teacher by the Head.",
@@ -546,7 +558,7 @@
   "firestore": {
     "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminUser" }, "description": "Authorized Head and sub-admin accounts." },
     "/settings/{settingId}": { "schema": { "$ref": "#/entities/CentreSettings" }, "description": "Publicly readable centre status and contact settings." },
-    "/enquiries/{enquiryId}": { "schema": { "$ref": "#/entities/Enquiry" }, "description": "Public website enquiries and interest registrations readable only by admins." },
+    "/enquiries/{enquiryId}": { "schema": { "$ref": "#/entities/Enquiry" }, "description": "Website enquiries created via backend /api/enquiries (rate-limited & deduplicated); direct client writes restricted to admins." },
     "/admissionApplications/{applicationId}": { "schema": { "$ref": "#/entities/AdmissionApplication" }, "description": "Admission applications accepted only when admissions are open." },
     "/waitingList/{entryId}": { "schema": { "$ref": "#/entities/WaitingListEntry" }, "description": "Waiting list entries accepted only when enabled by the Head." },
     "/studentRecords/{studentId}": { "schema": { "$ref": "#/entities/StudentRecord" }, "description": "Offline and online student records decoupled from Firebase Auth." },
@@ -555,6 +567,7 @@
     "/paymentOrders/{orderId}": { "schema": { "$ref": "#/entities/PaymentOrder" }, "description": "Server-managed durable Razorpay payment orders." },
     "/webhookEvents/{eventId}": { "schema": { "$ref": "#/entities/WebhookEvent" }, "description": "Server-only durable webhook idempotency records." },
     "/enquiryDedup/{dedupId}": { "schema": { "$ref": "#/entities/WebhookEvent" }, "description": "Server-only enquiry deduplication timestamps." },
+    "/rateLimits/{bucketId}": { "schema": { "$ref": "#/entities/RateLimitBucket" }, "description": "Server-only distributed rate-limit counters (no raw IPs stored)." },
     "/teacherProfilesPublic/{teacherId}": { "schema": { "$ref": "#/entities/PublicTeacherProfile" }, "description": "Approved public faculty biographies without private contact information." },
     "/profiles/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private user profiles with role and approval workflow." },
     "/courses/{courseId}": { "schema": { "$ref": "#/entities/Course" }, "description": "Public course catalog across all six education levels (Kindergarten through Postgraduate)." },

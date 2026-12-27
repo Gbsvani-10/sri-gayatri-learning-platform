@@ -324,21 +324,36 @@ export function ParentPortal() {
     e.preventDefault();
     if (!user || !contactForm.subject.trim() || !contactForm.phone.trim()) return;
     const refCode = generateReferenceCode('ENQ');
-    await addDoc(collection(db, 'enquiries'), {
-      enquiryCode: refCode,
-      fullName: activeChild?.studentName || user.displayName || 'Parent Enquiry',
-      parentName: user.displayName || 'Parent',
-      ...(user.email ? { email: user.email } : {}),
-      phone: contactForm.phone.trim(),
-      educationLevel: contactForm.educationLevel,
-      subject: contactForm.subject.trim(),
-      consentToContact: true,
-      message: contactForm.message.trim() || 'Message submitted from Parent Portal.',
-      status: 'new',
-      createdAt: serverTimestamp(),
-    });
-    setContactForm({ educationLevel: 'school', subject: '', phone: '', message: '' });
-    showToast(`Message sent to centre (${refCode}).`);
+    try {
+      const resp = await fetch('/api/enquiries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enquiryCode: refCode,
+          fullName: activeChild?.studentName || user.displayName || 'Parent Enquiry',
+          parentName: user.displayName || 'Parent',
+          email: user.email || '',
+          phone: contactForm.phone.trim(),
+          educationLevel: contactForm.educationLevel,
+          subject: contactForm.subject.trim(),
+          preferredLanguage: 'both',
+          learningMode: 'undecided',
+          learningMethod: 'undecided',
+          consentToContact: true,
+          message: contactForm.message.trim() || 'Message submitted from Parent Portal.',
+          website: '',
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { error?: string; enquiryCode?: string };
+      if (!resp.ok) {
+        showToast(data.error || 'Could not send message right now. Please try again shortly.');
+        return;
+      }
+      setContactForm({ educationLevel: 'school', subject: '', phone: '', message: '' });
+      showToast(`Message sent to centre (${data.enquiryCode || refCode}).`);
+    } catch {
+      showToast('Enquiry service is temporarily unavailable. Please try again shortly.');
+    }
   };
 
   const requiresLinkedChild = !['applications', 'contact', 'notifications'].includes(activeTab);

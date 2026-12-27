@@ -3,7 +3,11 @@ import { getFirestore, FieldValue, Timestamp, type Firestore } from 'firebase-ad
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 import { computeFeeAccountBalances } from '../src/lib/admissions.ts';
 import { logStructured } from './logger.ts';
-import { isPaymentTransitionAllowed, validatePaymentOwnership } from './security.ts';
+import {
+  computeRateLimitBucketKey,
+  isPaymentTransitionAllowed,
+  validatePaymentOwnership,
+} from './security.ts';
 
 export interface StoredPaymentOrder {
   orderId: string;
@@ -473,6 +477,84 @@ export async function recordWebhookRefundTx(
   });
 }
 
+export interface DurableRateLimitResult {
+  allowed: boolean;
+  count: number;
+  retryAfterSeconds: number;
+}
+
+/**
+ * Shared, durable, multi-instance distributed rate limiter backed by Firestore Admin transactions.
+ * Keys are salted SHA-256 hashes — zero raw IP addresses or PII are persisted.
+ * Fails closed by throwing DurableStoreUnavailableError when Admin Firestore is unavailable.
+ */
+export async function consumeDurableRateLimit(
+  adminApp: App,
+  params: {
+    scope: string;
+    identifier: string;
+    salt: string;
+    windowMs: number;
+    maxRequests: number;
+    now?: number;
+  },
+): Promise<DurableRateLimitResult> {
+  const db = requireDb(adminApp);
+  const now = params.now ?? Date.now();
+  const { bucketId, windowStartMs, expiresAtMs } = computeRateLimitBucketKey(
+    params.scope,
+    params.identifier,
+    params.salt,
+    params.windowMs,
+    now,
+  );
+  const bucketRef = db.doc(`rateLimits/${bucketId}`);
+
+  try {
+    return await db.runTransaction(async (tx) => {
+      const snap = await tx.get(bucketRef);
+      const existing = snap.exists
+        ? (snap.data() as { count?: number; windowStartMs?: number })
+        : null;
+      const currentCount =
+        existing && existing.windowStartMs === windowStartMs ? Number(existing.count ?? 0) : 0;
+
+      if (currentCount >= params.maxRequests) {
+        const msRemaining = Math.max(1_000, windowStartMs + params.windowMs - now);
+        return {
+          allowed: false,
+          count: currentCount,
+          retryAfterSeconds: Math.ceil(msRemaining / 1000),
+        };
+      }
+
+      const nextCount = currentCount + 1;
+      tx.set(
+        bucketRef,
+        {
+          scope: params.scope.slice(0, 64),
+          count: nextCount,
+          windowStartMs,
+          expiresAt: Timestamp.fromMillis(expiresAtMs),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: false },
+      );
+
+      return {
+        allowed: true,
+        count: nextCount,
+        retryAfterSeconds: 0,
+      };
+    });
+  } catch (err) {
+    if (err instanceof DurableStoreUnavailableError) throw err;
+    throw new DurableStoreUnavailableError(
+      'Distributed rate-limiting store is temporarily unavailable.',
+    );
+  }
+}
+
 export async function recordEnquiryWithDedup(
   adminApp: App,
   params: {
@@ -480,13 +562,24 @@ export async function recordEnquiryWithDedup(
     cooldownMs: number;
     enquiryDoc: Record<string, unknown>;
   },
-): Promise<{ duplicate: boolean; id?: string }> {
+): Promise<{ duplicate: boolean; interestDisabled?: boolean; id?: string }> {
   const db = requireDb(adminApp);
+  const settingsRef = db.doc('settings/public');
   const dedupRef = db.doc(`enquiryDedup/${params.dedupKey}`);
   const enquiryRef = db.collection('enquiries').doc();
 
   return db.runTransaction(async (tx) => {
-    const dedupSnap = await tx.get(dedupRef);
+    const [settingsSnap, dedupSnap] = await Promise.all([
+      tx.get(settingsRef),
+      tx.get(dedupRef),
+    ]);
+    if (settingsSnap.exists) {
+      const enabled = (settingsSnap.data() as { interestRegistrationEnabled?: boolean })
+        .interestRegistrationEnabled;
+      if (enabled === false) {
+        return { duplicate: false, interestDisabled: true };
+      }
+    }
     if (dedupSnap.exists) {
       const lastTs = (dedupSnap.data() as { createdAt?: Timestamp }).createdAt?.toMillis?.() ?? 0;
       if (lastTs > 0 && Date.now() - lastTs < params.cooldownMs) {
@@ -494,7 +587,10 @@ export async function recordEnquiryWithDedup(
       }
     }
     const now = FieldValue.serverTimestamp();
-    tx.set(dedupRef, { createdAt: now });
+    tx.set(dedupRef, {
+      createdAt: now,
+      expiresAt: Timestamp.fromMillis(Date.now() + params.cooldownMs * 2),
+    });
     tx.set(enquiryRef, {
       ...params.enquiryDoc,
       consentToContact: true,

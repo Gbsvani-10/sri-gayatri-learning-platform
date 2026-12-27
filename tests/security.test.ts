@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {
   authorizeAiRole,
+  computeRateLimitBucketKey,
   computeRazorpayPaymentSignature,
   extractFirestoreField,
   hashClientKey,
@@ -364,8 +365,7 @@ test('firestore.rules enforces admission gates, new collections, and public teac
   assert.match(rules, /match \/teacherProfilesPublic\/\{teacherId\}/);
   assert.match(rules, /function isAdmissionOpen\(\)/);
   assert.match(rules, /function isWaitingListEnabled\(\)/);
-  assert.match(rules, /function isInterestEnabled\(\)/);
-  assert.match(rules, /allow create: if[\s\S]*?isInterestEnabled\(\)/);
+  assert.match(rules, /match \/enquiries\/\{enquiryId\}[\s\S]*?allow create: if isValidId\(enquiryId\) &&[\s\S]*?isAdmin\(\)/);
   assert.match(rules, /allow create: if[\s\S]*?isAdmissionOpen\(\)/);
   assert.match(rules, /allow create: if[\s\S]*?isWaitingListEnabled\(\)/);
 
@@ -389,7 +389,9 @@ test('firestore.rules enforces admission gates, new collections, and public teac
   // Audit hardening assertions on server.ts and HeadAdmissionsTab.tsx
   const serverSource = fs.readFileSync('server.ts', 'utf8');
   assert.match(serverSource, /fetchFirestoreDocAsUser\('settings\/public'/);
-  assert.match(serverSource, /paymentOrderLimiter\.allow/);
+  assert.match(serverSource, /enforceDistributedRateLimit/);
+  assert.match(serverSource, /consumeDurableRateLimit/);
+  assert.doesNotMatch(serverSource, /new SlidingWindowRateLimiter/);
   assert.match(serverSource, /candidate\.startsWith\(distPath \+ path\.sep\)/);
 
   const headAdm = fs.readFileSync('src/components/head/HeadAdmissionsTab.tsx', 'utf8');
@@ -602,6 +604,36 @@ test('rules, portals, and server enforce Master Prompt 2 isolation, durable stor
 
   const headPortal = fs.readFileSync('src/pages/portals/HeadPortal.tsx', 'utf8');
   assert.doesNotMatch(headPortal, /catch[\s\S]{0,120}setDoc\(doc\(db,\s*'settings',\s*'public'\)/);
+});
+
+test('Master Prompt 3: EnquiryPage removes unsafe fallback, ParentPortal routes via /api/enquiries, and rate limiter keys avoid raw IPs', () => {
+  const enquiryPage = fs.readFileSync('src/pages/EnquiryPage.tsx', 'utf8');
+  assert.doesNotMatch(enquiryPage, /collection\(db,\s*'enquiries'\)/);
+  assert.match(enquiryPage, /fetch\('\/api\/enquiries'/);
+  assert.match(enquiryPage, /temporarily unavailable/i);
+
+  const parentPortal = fs.readFileSync('src/pages/portals/ParentPortal.tsx', 'utf8');
+  assert.doesNotMatch(parentPortal, /collection\(db,\s*'enquiries'\)/);
+  assert.match(parentPortal, /fetch\('\/api\/enquiries'/);
+
+  const rules = fs.readFileSync('firestore.rules', 'utf8');
+  assert.match(rules, /match \/rateLimits\/\{bucketId\}[\s\S]*?allow read, write: if false;/);
+
+  const durableStore = fs.readFileSync('server/durableStore.ts', 'utf8');
+  assert.match(durableStore, /export async function consumeDurableRateLimit/);
+  assert.match(durableStore, /interestRegistrationEnabled/);
+
+  const now = 1_700_000_000_000;
+  const b1 = computeRateLimitBucketKey('enq_min', '203.0.113.42', 'test-salt', 60_000, now);
+  const b2 = computeRateLimitBucketKey('enq_min', '203.0.113.42', 'test-salt', 60_000, now + 1000);
+  const b3 = computeRateLimitBucketKey('enq_min', '203.0.113.43', 'test-salt', 60_000, now);
+  assert.equal(b1.bucketId, b2.bucketId);
+  assert.notEqual(b1.bucketId, b3.bucketId);
+  assert.doesNotMatch(b1.bucketId, /203\.0\.113/);
+  assert.ok(b1.expiresAtMs > b1.windowStartMs);
+
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+  assert.match(serverSource, /distributedRateLimiterAvailable/);
 });
 
 
