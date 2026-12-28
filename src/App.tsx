@@ -14,6 +14,7 @@ const EnquiryPage = lazy(() => import('./pages/EnquiryPage').then((m) => ({ defa
 const GetStartedPage = lazy(() => import('./pages/GetStartedPage').then((m) => ({ default: m.GetStartedPage })));
 const RoleAuthPage = lazy(() => import('./pages/AuthPages').then((m) => ({ default: m.RoleAuthPage })));
 const PendingApprovalPage = lazy(() => import('./pages/AuthPages').then((m) => ({ default: m.PendingApprovalPage })));
+const UnsubscribePage = lazy(() => import('./pages/UnsubscribePage').then((m) => ({ default: m.UnsubscribePage })));
 
 const HeadPortal = lazy(() => import('./pages/portals/HeadPortal').then((m) => ({ default: m.HeadPortal })));
 const StudentPortal = lazy(() => import('./pages/portals/StudentPortal').then((m) => ({ default: m.StudentPortal })));
@@ -99,6 +100,7 @@ export default function App() {
               <Route path="/apply" element={<EnquiryPage mode="application" />} />
               <Route path="/waiting-list" element={<EnquiryPage mode="waitlist" />} />
               <Route path="/get-started" element={<GetStartedPage />} />
+              <Route path="/unsubscribe" element={<UnsubscribePage />} />
 
               <Route path="/programs/kindergarten" element={<TopicRoutePage slug="kindergarten" />} />
               <Route path="/programs/primary" element={<TopicRoutePage slug="primary" />} />

@@ -17,6 +17,23 @@ const REDACTED_KEYS = new Set([
   'apikey',
 ]);
 
+const SECRET_VALUE_PATTERNS: Array<[RegExp, string]> = [
+  [/\bre_[A-Za-z0-9_]{12,}\b/g, 're_[REDACTED]'],
+  [/\bwhsec_[A-Za-z0-9+/=]{12,}\b/g, 'whsec_[REDACTED]'],
+  [/\bAIza[A-Za-z0-9_-]{20,}\b/g, 'AIza[REDACTED]'],
+  [/\bsk-[A-Za-z0-9]{16,}\b/g, 'sk-[REDACTED]'],
+  [/([?&]token=)[^&\s"']+/gi, '$1[REDACTED]'],
+  [/(\bBearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, '$1[REDACTED]'],
+];
+
+export function scrubSensitiveText(value: string): string {
+  let out = value;
+  for (const [pattern, replacement] of SECRET_VALUE_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.length > 240 ? `${out.slice(0, 240)}…` : out;
+}
+
 export function sanitizeLogMeta(input: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!input) return {};
   const out: Record<string, unknown> = {};
@@ -26,8 +43,8 @@ export function sanitizeLogMeta(input: Record<string, unknown> | undefined): Rec
       out[k] = '[REDACTED]';
     } else if (v && typeof v === 'object' && !Array.isArray(v)) {
       out[k] = sanitizeLogMeta(v as Record<string, unknown>);
-    } else if (typeof v === 'string' && v.length > 240) {
-      out[k] = `${v.slice(0, 240)}…`;
+    } else if (typeof v === 'string') {
+      out[k] = scrubSensitiveText(v);
     } else {
       out[k] = v;
     }

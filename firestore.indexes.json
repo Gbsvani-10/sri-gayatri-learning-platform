@@ -1,0 +1,13 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "announcementDeliveries",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "announcementId", "order": "ASCENDING" },
+        { "fieldPath": "__name__", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

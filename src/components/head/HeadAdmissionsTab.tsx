@@ -5,7 +5,7 @@ import {
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { Download, Check, X, MessageSquare, UserPlus } from 'lucide-react';
+import { Download, Check, X, MessageSquare, UserPlus, Megaphone } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import {
   buildCsvDocument,
@@ -52,6 +52,7 @@ interface Props {
   onSettingsSaved: () => Promise<void>;
   onToast: (msg: string) => void;
   logAction: (action: string, targetType: string, targetId: string, details: string) => Promise<void>;
+  onOpenAnnouncements?: () => void;
 }
 
 export function HeadAdmissionsTab({
@@ -66,6 +67,7 @@ export function HeadAdmissionsTab({
   onSettingsSaved,
   onToast,
   logAction,
+  onOpenAnnouncements,
 }: Props) {
   const currentStatus = resolveAdmissionStatus(settings);
   const [admissionStatus, setAdmissionStatus] = useState<AdmissionStatus>(currentStatus);
@@ -85,6 +87,15 @@ export function HeadAdmissionsTab({
     app: AdmissionApplicationRecord;
     kind: 'enroll' | 'reject';
   } | null>(null);
+  const [reopeningReminderVisible, setReopeningReminderVisible] = useState(false);
+
+  const eligibleEmailCount = enquiries.filter(
+    (e) =>
+      Boolean(e.email && e.email.trim().length > 0) &&
+      e.emailConsent === true &&
+      e.emailUnsubscribed !== true &&
+      e.emailSuppressed !== true,
+  ).length;
 
   useEffect(() => {
     setAdmissionStatus(resolveAdmissionStatus(settings));
@@ -152,6 +163,7 @@ export function HeadAdmissionsTab({
         }
       });
 
+      const previousStatus = resolveAdmissionStatus(settings);
       await logAction(
         'admission_controls_updated',
         'settings',
@@ -159,6 +171,11 @@ export function HeadAdmissionsTab({
         `status=${admissionStatus}, cap=${totalCapacity}, waitlist=${waitlistEnabled}, offlinePay=${offlinePayEnabled}, onlinePay=${onlinePayEnabled}`,
       );
       await onSettingsSaved();
+      if (previousStatus === 'closed' && admissionStatus === 'open') {
+        setReopeningReminderVisible(true);
+      } else if (admissionStatus === 'closed' || admissionStatus === 'full') {
+        setReopeningReminderVisible(false);
+      }
       onToast('Admission & payment controls saved.');
     } catch (err) {
       console.error('Failed to save controls:', err);
@@ -428,6 +445,45 @@ export function HeadAdmissionsTab({
 
   return (
     <div className="space-y-6">
+      {reopeningReminderVisible && currentStatus === 'open' && (
+        <div className="bg-[#F8F0DC] border border-[#C8A24A] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <Megaphone className="w-5 h-5 text-[#0B1F3A] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-semibold text-sm text-[#0B1F3A]">
+                Admissions are now OPEN — Notify eligible interested families?
+              </p>
+              <p className="text-xs text-slate-700 leading-relaxed">
+                No emails have been sent automatically. Currently{' '}
+                <strong className="font-mono">{eligibleEmailCount}</strong> interested{' '}
+                {eligibleEmailCount === 1 ? 'family has' : 'families have'} valid email addresses and explicit email consent.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenAnnouncements && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReopeningReminderVisible(false);
+                  onOpenAnnouncements();
+                }}
+                className="px-4 py-2 text-xs font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] cursor-pointer"
+              >
+                Open Official Announcements
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setReopeningReminderVisible(false)}
+              className="px-4 py-2 text-xs font-medium text-[#0B1F3A] border border-slate-300 bg-white rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              Send Later
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* KPIs */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         {[

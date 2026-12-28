@@ -9,8 +9,10 @@ import {
   extractFirestoreField,
   hashClientKey,
   IdempotencyLedger,
+  isOnlinePaymentAllowed,
   isPaymentTransitionAllowed,
   normalizeEnquiryDedupKey,
+  resolveRateLimitSalt,
   safeTimingEqualHex,
   SlidingWindowRateLimiter,
   validateAuthoritativePayment,
@@ -18,7 +20,7 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
 } from '../server/security.ts';
-import { sanitizeLogMeta } from '../server/logger.ts';
+import { sanitizeLogMeta, scrubSensitiveText } from '../server/logger.ts';
 import {
   DEFAULT_CENTRE_SETTINGS,
   CATALOG_FALLBACK_COURSES,
@@ -635,6 +637,60 @@ test('Master Prompt 3: EnquiryPage removes unsafe fallback, ParentPortal routes 
   const serverSource = fs.readFileSync('server.ts', 'utf8');
   assert.match(serverSource, /distributedRateLimiterAvailable/);
 });
+
+test('Regression M5: resolveRateLimitSalt fails closed without reusing projectId', () => {
+  const projectId = 'fundamental-effort-rm2sj';
+  assert.equal(resolveRateLimitSalt({ NODE_ENV: 'production' }, [projectId]), null);
+  assert.equal(resolveRateLimitSalt({ NODE_ENV: 'production', RATE_LIMIT_SALT: 'too_short_salt_123456' }, [projectId]), null);
+  assert.equal(resolveRateLimitSalt({ NODE_ENV: 'development', RATE_LIMIT_SALT: projectId }, [projectId]), null);
+  assert.equal(resolveRateLimitSalt({ NODE_ENV: 'production', RATE_LIMIT_SALT: 'r'.repeat(40) }, [projectId]), 'r'.repeat(40));
+
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+  assert.equal(serverSource.includes('process.env.RATE_LIMIT_SALT || firebaseConfig.projectId'), false);
+  assert.ok(serverSource.includes('resolveRateLimitSalt(process.env, DISALLOWED_SECRET_VALUES)'));
+});
+
+test('Regression L3: scrubSensitiveText and sanitizeLogMeta redact embedded tokens and API keys in free-text strings', () => {
+  const raw =
+    'Request failed with key re_1234567890abcdef whsec_abcdef1234567890 AIzaSyD1234567890abcdefghij sk-1234567890abcdefghij Bearer eyJhbGciOiJIUzI1NiJ9.payload url=https://example.com/unsubscribe?token=abc.def&x=1';
+  const scrubbed = scrubSensitiveText(raw);
+  assert.equal(scrubbed.includes('re_1234567890abcdef'), false);
+  assert.equal(scrubbed.includes('whsec_abcdef1234567890'), false);
+  assert.equal(scrubbed.includes('AIzaSyD1234567890abcdefghij'), false);
+  assert.equal(scrubbed.includes('sk-1234567890abcdefghij'), false);
+  assert.equal(scrubbed.includes('eyJhbGciOiJIUzI1NiJ9'), false);
+  assert.equal(scrubbed.includes('abc.def'), false);
+
+  const meta = sanitizeLogMeta({ reason: raw, ok: true });
+  assert.equal(meta.ok, true);
+  assert.equal(String(meta.reason).includes('re_[REDACTED]'), true);
+  assert.equal(String(meta.reason).includes('token=[REDACTED]'), true);
+});
+
+test('Regression PL-6: isOnlinePaymentAllowed fails closed when disabled unless explicit admin test mode is enabled', () => {
+  // Online payments disabled
+  assert.equal(isOnlinePaymentAllowed(false, false, false), false);
+  assert.equal(isOnlinePaymentAllowed(false, false, true), false);
+  assert.equal(isOnlinePaymentAllowed(false, true, false), false);
+  assert.equal(isOnlinePaymentAllowed(false, true, true), true);
+
+  // Online payments enabled
+  assert.equal(isOnlinePaymentAllowed(true, false, false), true);
+  assert.equal(isOnlinePaymentAllowed(true, false, true), true);
+  assert.equal(isOnlinePaymentAllowed(true, true, false), true);
+  assert.equal(isOnlinePaymentAllowed(true, true, true), true);
+
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+  assert.match(
+    serverSource,
+    /const allowAdminPaymentTest = process\.env\.ALLOW_ADMIN_PAYMENT_TEST === 'true';\s*if \(!isOnlinePaymentAllowed\(onlinePaymentsEnabled, isAdmin, allowAdminPaymentTest\)\)/,
+  );
+  assert.equal(serverSource.includes('if (!onlinePaymentsEnabled && !isAdmin)'), false);
+
+  const envExample = fs.readFileSync('.env.example', 'utf8');
+  assert.match(envExample, /ALLOW_ADMIN_PAYMENT_TEST=false/);
+});
+
 
 
 

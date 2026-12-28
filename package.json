@@ -5,14 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "NODE_ENV=production vite build",
+    "build": "cross-env NODE_ENV=production vite build",
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "npm run test:security",
+    "test": "npm run test:security && npm run test:announcements",
     "test:security": "node --experimental-strip-types --test tests/security.test.ts",
+    "test:announcements": "node --experimental-strip-types --test tests/announcements.test.ts",
     "test:rules": "node --experimental-strip-types --test tests/rules.test.ts",
     "test:rules:emulator": "firebase emulators:exec --only firestore \"npm run test:rules\""
   },
@@ -39,7 +40,8 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "cross-env": "^10.1.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

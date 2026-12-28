@@ -212,7 +212,10 @@ service cloud.firestore {
           'enquiryCode', 'fullName', 'parentName', 'email', 'phone',
           'educationLevel', 'currentClass', 'subject',
           'preferredLanguage', 'learningMode', 'learningMethod',
-          'consentToContact', 'consentRecordedAt', 'message', 'status', 'createdAt'
+          'consentToContact', 'consentRecordedAt',
+          'emailConsent', 'emailUnsubscribed', 'unsubscribedAt',
+          'emailSuppressed', 'suppressionReason', 'lastNotificationSentAt',
+          'message', 'status', 'createdAt'
         ]) &&
         isOptStr(d, 'enquiryCode', 40) &&
         isNonEmptyStr(d.fullName, 120) && d.fullName.size() >= 2 &&
@@ -227,6 +230,12 @@ service cloud.firestore {
         (!('learningMethod' in d) || d.learningMethod in ['offline', 'online', 'undecided']) &&
         (!('consentToContact' in d) || d.consentToContact is bool) &&
         (!('consentRecordedAt' in d) || d.consentRecordedAt is timestamp) &&
+        (!('emailConsent' in d) || d.emailConsent is bool) &&
+        (!('emailUnsubscribed' in d) || d.emailUnsubscribed is bool) &&
+        (!('unsubscribedAt' in d) || d.unsubscribedAt is timestamp) &&
+        (!('emailSuppressed' in d) || d.emailSuppressed is bool) &&
+        isOptStr(d, 'suppressionReason', 80) &&
+        (!('lastNotificationSentAt' in d) || d.lastNotificationSentAt is timestamp) &&
         (d.message is string && d.message.size() <= 1200) &&
         d.status in ['new', 'contacted', 'follow_up', 'converted', 'closed'] &&
         d.createdAt is timestamp;
@@ -661,8 +670,8 @@ service cloud.firestore {
     match /admins/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == request.time;
-      allow update: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt;
+      allow create: if isValidId(uid) && isBootstrappedHead() && isValidAdminUser(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(uid) && isBootstrappedHead() && isValidAdminUser(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(uid) && isBootstrappedHead() && uid != request.auth.uid;
     }
 
@@ -803,6 +812,25 @@ service cloud.firestore {
     }
 
     match /rateLimits/{bucketId} {
+      allow read, write: if false;
+    }
+
+    // Official Reopening & Centre Announcements (Admin read-only; all writes strictly server-side)
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // Per-recipient announcement email delivery ledger (Admin read-only; no public access)
+    match /announcementDeliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // Hashed email suppression list for bounces/complaints (strictly server-only)
+    match /emailSuppressionList/{emailHash} {
       allow read, write: if false;
     }
 
@@ -1192,7 +1220,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (isAdmin() || existing().recipientId == request.auth.uid);
       allow create: if isValidId(notificationId) && isValidNotification(incoming()) &&
         incoming().createdAt == request.time &&
-        (isAdmin() || isApprovedTeacher());
+        (isAdmin() || (isApprovedTeacher() && incoming().category == 'academic'));
       allow update: if isValidId(notificationId) && isValidNotification(incoming()) &&
         existing().recipientId == request.auth.uid &&
         incoming().recipientId == existing().recipientId &&

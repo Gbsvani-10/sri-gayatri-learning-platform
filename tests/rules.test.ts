@@ -763,6 +763,7 @@ test('submissions & academic integrity: student submits own work, cannot forge m
   const stuA = ctxStudentA().firestore();
   const stuB = ctxStudentB().firestore();
   const tchA = ctxTeacherA().firestore();
+  const tchB = ctxTeacherB().firestore();
 
   // Student A cannot forge attendance, marks, assignments, or study materials
   await assertFails(
@@ -843,13 +844,56 @@ test('submissions & academic integrity: student submits own work, cannot forge m
     }),
   );
 
-  // Student A cannot grade their own submission; assigned Teacher A can
-  await assertFails(updateDoc(doc(stuA, 'submissions', 'sub_a1'), { status: 'graded', marks: 100 }));
+  // Enrolled Student A can revise content before grading when supplying serverTimestamp()
   await assertSucceeds(
-    updateDoc(doc(tchA, 'submissions', 'sub_a1'), { status: 'graded', marks: 92, feedback: 'Great work' }),
+    updateDoc(doc(stuA, 'submissions', 'sub_a1'), {
+      content: 'My revised solution',
+      updatedAt: serverTimestamp(),
+    }),
   );
-  // Student cannot edit content after grading
-  await assertFails(updateDoc(doc(stuA, 'submissions', 'sub_a1'), { content: 'Altered' }));
+
+  // Student A cannot grade their own submission even with a valid serverTimestamp()
+  await assertFails(
+    updateDoc(doc(stuA, 'submissions', 'sub_a1'), {
+      status: 'graded',
+      marks: 100,
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  // Unassigned Teacher B cannot grade Teacher A's class submission
+  await assertFails(
+    updateDoc(doc(tchB, 'submissions', 'sub_a1'), {
+      status: 'graded',
+      marks: 80,
+      feedback: 'Wrong teacher',
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  // Stale non-request.time updatedAt remains rejected
+  await assertFails(
+    updateDoc(doc(tchA, 'submissions', 'sub_a1'), {
+      status: 'graded',
+      marks: 92,
+      feedback: 'Stale timestamp',
+      updatedAt: Timestamp.fromMillis(1700000000000),
+    }),
+  );
+  // Assigned Teacher A can grade with serverTimestamp()
+  await assertSucceeds(
+    updateDoc(doc(tchA, 'submissions', 'sub_a1'), {
+      status: 'graded',
+      marks: 92,
+      feedback: 'Great work',
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  // Student cannot edit content after grading even with a valid serverTimestamp()
+  await assertFails(
+    updateDoc(doc(stuA, 'submissions', 'sub_a1'), {
+      content: 'Altered',
+      updatedAt: serverTimestamp(),
+    }),
+  );
 });
 
 test('admin-only operations & public teacher privacy enforcement', async () => {
@@ -948,8 +992,19 @@ test('fee accounts and payments enforce ownership, offline flag, and deny self-v
   // Denied while offlinePaymentsEnabled is false
   await assertFails(setDoc(doc(stuA, 'payments', 'pay_off_disabled'), validOfflinePayment));
 
-  // Enable offline payments as admin
-  await assertSucceeds(updateDoc(doc(head, 'settings', 'public'), { offlinePaymentsEnabled: true }));
+  // Enable offline payments as admin requires request.time updatedAt
+  await assertFails(
+    updateDoc(doc(head, 'settings', 'public'), {
+      offlinePaymentsEnabled: true,
+      updatedAt: Timestamp.fromMillis(1700000000000),
+    }),
+  );
+  await assertSucceeds(
+    updateDoc(doc(head, 'settings', 'public'), {
+      offlinePaymentsEnabled: true,
+      updatedAt: serverTimestamp(),
+    }),
+  );
 
   // Owner student can create pending offline payment
   await assertSucceeds(setDoc(doc(stuA, 'payments', 'pay_ok'), validOfflinePayment));
@@ -1028,8 +1083,21 @@ test('admission applications: gated by open status and enforce approved -> enrol
   // Denied when closed
   await assertFails(setDoc(doc(anon, 'admissionApplications', 'app_1'), appDoc));
 
-  // Open admissions
-  await assertSucceeds(updateDoc(doc(head, 'settings', 'public'), { admissionStatus: 'open', admissionsOpen: true }));
+  // Open admissions requires request.time updatedAt
+  await assertFails(
+    updateDoc(doc(head, 'settings', 'public'), {
+      admissionStatus: 'open',
+      admissionsOpen: true,
+      updatedAt: Timestamp.fromMillis(1700000000000),
+    }),
+  );
+  await assertSucceeds(
+    updateDoc(doc(head, 'settings', 'public'), {
+      admissionStatus: 'open',
+      admissionsOpen: true,
+      updatedAt: serverTimestamp(),
+    }),
+  );
   await assertSucceeds(setDoc(doc(anon, 'admissionApplications', 'app_1'), appDoc));
 
   // Cannot skip directly from pending -> enrolled
@@ -1039,3 +1107,147 @@ test('admission applications: gated by open status and enforce approved -> enrol
   await assertSucceeds(updateDoc(doc(head, 'admissionApplications', 'app_1'), { status: 'approved', updatedAt: serverTimestamp() }));
   await assertSucceeds(updateDoc(doc(head, 'admissionApplications', 'app_1'), { status: 'enrolled', updatedAt: serverTimestamp() }));
 });
+
+test('announcements, delivery ledgers, and suppression list: strict read/write isolation', async () => {
+  const anon = ctxAnon().firestore();
+  const stuA = ctxStudentA().firestore();
+  const teacherA = ctxTeacherA().firestore();
+  const parentA = ctxParentA().firestore();
+  const head = ctxHead().firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+    const db = adminCtx.firestore();
+    const now = Timestamp.now();
+    await setDoc(doc(db, 'announcements', 'ann_1'), {
+      type: 'admissions_reopening',
+      title: 'Admissions Reopening',
+      body: 'Official notice',
+      targetMode: 'all',
+      status: 'draft',
+      createdByUid: 'head',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'announcementDeliveries', 'ann_1_enq_1'), {
+      announcementId: 'ann_1',
+      enquiryId: 'enq_1',
+      status: 'accepted',
+      attempts: 1,
+      idempotencyKey: 'sg_ann_ann_1_enq_1_a1',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'emailSuppressionList', 'hash_abc123'), {
+      reason: 'hard_bounce',
+      eventType: 'email.bounced',
+      updatedAt: now,
+    });
+  });
+
+  // announcements & announcementDeliveries: Head can read, everyone else denied; ALL client writes denied
+  // Including an approved user with profiles.role='admin' who lacks an admins/{uid} doc
+  const spoofAdminUid = 'uid_spoof_admin';
+  await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+    const db = adminCtx.firestore();
+    await setDoc(doc(db, 'profiles', spoofAdminUid), {
+      uid: spoofAdminUid,
+      email: 'spoofadmin@example.com',
+      displayName: 'Spoof Admin',
+      requestedRole: 'admin',
+      role: 'admin',
+      status: 'approved',
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    });
+  });
+  const spoofAdmin = testEnv
+    .authenticatedContext(spoofAdminUid, { email: 'spoofadmin@example.com', email_verified: true })
+    .firestore();
+
+  for (const [col, id] of [
+    ['announcements', 'ann_1'],
+    ['announcementDeliveries', 'ann_1_enq_1'],
+  ] as const) {
+    await assertSucceeds(getDoc(doc(head, col, id)));
+    await assertFails(getDoc(doc(anon, col, id)));
+    await assertFails(getDoc(doc(stuA, col, id)));
+    await assertFails(getDoc(doc(teacherA, col, id)));
+    await assertFails(getDoc(doc(parentA, col, id)));
+    await assertFails(getDoc(doc(spoofAdmin, col, id)));
+    await assertFails(setDoc(doc(head, col, 'client_write'), { x: 1 }));
+    await assertFails(updateDoc(doc(head, col, id), { status: 'completed' }));
+    await assertFails(deleteDoc(doc(head, col, id)));
+  }
+
+  // emailSuppressionList: NO client reads or writes even for Head
+  await assertFails(getDoc(doc(anon, 'emailSuppressionList', 'hash_abc123')));
+  await assertFails(getDoc(doc(stuA, 'emailSuppressionList', 'hash_abc123')));
+  await assertFails(getDoc(doc(head, 'emailSuppressionList', 'hash_abc123')));
+  await assertFails(setDoc(doc(head, 'emailSuppressionList', 'hash_new'), { reason: 'manual' }));
+  await assertFails(deleteDoc(doc(head, 'emailSuppressionList', 'hash_abc123')));
+});
+
+test('enquiries: supports emailConsent fields while keeping public writes blocked', async () => {
+  const anon = ctxAnon().firestore();
+  const head = ctxHead().firestore();
+  const enquiryDoc = {
+    enquiryCode: 'SGT-ENQ-2026-EC1',
+    fullName: 'Consent Student',
+    email: 'consent@example.com',
+    phone: '9876543210',
+    educationLevel: 'primary',
+    subject: 'Mathematics',
+    consentToContact: true,
+    emailConsent: true,
+    emailUnsubscribed: false,
+    message: 'Interested in reopening updates.',
+    status: 'new',
+    createdAt: serverTimestamp(),
+  };
+
+  await assertFails(setDoc(doc(anon, 'enquiries', 'enq_public_bypass'), enquiryDoc));
+  await assertSucceeds(setDoc(doc(head, 'enquiries', 'enq_admin_valid'), enquiryDoc));
+  await assertFails(
+    setDoc(doc(head, 'enquiries', 'enq_bad_consent_type'), {
+      ...enquiryDoc,
+      emailConsent: 'yes',
+    }),
+  );
+});
+
+test('Regression M3: approved teachers can create academic notifications only', async () => {
+  const teacherA = ctxTeacherA().firestore();
+  const baseNotif = {
+    recipientId: STUDENT_A,
+    title: 'Class Update',
+    message: 'Homework posted for tomorrow.',
+    isRead: false,
+    createdAt: serverTimestamp(),
+  };
+
+  await assertSucceeds(setDoc(doc(teacherA, 'notifications', 'n_tch_academic'), { ...baseNotif, category: 'academic' }));
+  await assertFails(setDoc(doc(teacherA, 'notifications', 'n_tch_announce'), { ...baseNotif, category: 'announcement' }));
+  await assertFails(setDoc(doc(teacherA, 'notifications', 'n_tch_approval'), { ...baseNotif, category: 'approval' }));
+  await assertFails(setDoc(doc(teacherA, 'notifications', 'n_tch_fee'), { ...baseNotif, category: 'fee' }));
+  await assertFails(setDoc(doc(teacherA, 'notifications', 'n_tch_system'), { ...baseNotif, category: 'system' }));
+});
+
+test('Regression M4: only bootstrapped Head can create or update admins/{uid}', async () => {
+  const head = ctxHead().firestore();
+  const subAdmin = ctxAdmin().firestore();
+  const newAdminPayload = {
+    uid: 'uid_new_subadmin',
+    email: 'newadmin@example.com',
+    displayName: 'New Sub Admin',
+    title: 'Coordinator',
+    permissions: ['manage'],
+    createdAt: serverTimestamp(),
+  };
+
+  await assertFails(setDoc(doc(subAdmin, 'admins', 'uid_new_subadmin'), newAdminPayload));
+  await assertFails(updateDoc(doc(subAdmin, 'admins', ADMIN_UID), { title: 'Escalated' }));
+  await assertSucceeds(setDoc(doc(head, 'admins', 'uid_new_subadmin'), newAdminPayload));
+  await assertSucceeds(updateDoc(doc(head, 'admins', 'uid_new_subadmin'), { title: 'Senior Coordinator' }));
+});
+
+

@@ -63,6 +63,12 @@
         "learningMethod": { "type": "string", "enum": ["offline", "online", "undecided"] },
         "consentToContact": { "type": "boolean" },
         "consentRecordedAt": { "type": "string", "format": "date-time" },
+        "emailConsent": { "type": "boolean" },
+        "emailUnsubscribed": { "type": "boolean" },
+        "unsubscribedAt": { "type": "string", "format": "date-time" },
+        "emailSuppressed": { "type": "boolean" },
+        "suppressionReason": { "type": "string", "maxLength": 80 },
+        "lastNotificationSentAt": { "type": "string", "format": "date-time" },
         "message": { "type": "string", "maxLength": 1200 },
         "status": { "type": "string", "enum": ["new", "contacted", "follow_up", "converted", "closed"] },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -553,6 +559,75 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorId", "actorEmail", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Official reopening or centre announcement managed by the Head and dispatched strictly by the backend.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["admissions_reopening", "admissions_open", "important_update", "admission_deadline", "general_announcement"] },
+        "title": { "type": "string", "maxLength": 180 },
+        "body": { "type": "string", "maxLength": 6000 },
+        "applicationUrl": { "type": "string", "maxLength": 300 },
+        "targetMode": { "type": "string", "enum": ["all", "education_level", "selected"] },
+        "targetLevels": { "type": "array" },
+        "selectedEnquiryIds": { "type": "array" },
+        "notifyInApp": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "sending", "completed", "completed_with_errors", "cancelled"] },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 180 },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "approvedByEmail": { "type": "string", "maxLength": 180 },
+        "eligibleCount": { "type": "number" },
+        "acceptedCount": { "type": "number" },
+        "deliveredCount": { "type": "number" },
+        "failedCount": { "type": "number" },
+        "bouncedCount": { "type": "number" },
+        "complainedCount": { "type": "number" },
+        "pendingCount": { "type": "number" },
+        "inAppCreatedCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "sentAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "title", "body", "targetMode", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AnnouncementDelivery": {
+      "title": "AnnouncementDelivery",
+      "description": "Server-managed per-recipient delivery audit record for an official announcement email.",
+      "type": "object",
+      "properties": {
+        "announcementId": { "type": "string", "maxLength": 128 },
+        "enquiryId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "educationLevel": { "type": "string", "maxLength": 40 },
+        "recipientMasked": { "type": "string", "maxLength": 180 },
+        "recipientEmailHash": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "delivered", "failed", "bounced", "complained"] },
+        "providerMessageId": { "type": "string", "maxLength": 140 },
+        "attempts": { "type": "number" },
+        "retryable": { "type": "boolean" },
+        "errorCode": { "type": "string", "maxLength": 80 },
+        "errorMessage": { "type": "string", "maxLength": 240 },
+        "idempotencyKey": { "type": "string", "maxLength": 200 },
+        "webhookEventType": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastAttemptAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["announcementId", "enquiryId", "status", "attempts", "idempotencyKey", "createdAt", "updatedAt"]
+    },
+    "EmailSuppressionEntry": {
+      "title": "EmailSuppressionEntry",
+      "description": "Server-only hashed suppression entry for hard bounces and spam complaints.",
+      "type": "object",
+      "properties": {
+        "reason": { "type": "string", "maxLength": 80 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reason", "eventType", "updatedAt"]
     }
   },
   "firestore": {
@@ -586,6 +661,9 @@
     "/aiConversations/{conversationId}": { "schema": { "$ref": "#/entities/AiConversation" }, "description": "Gemini AI chat sessions." },
     "/aiMessages/{messageId}": { "schema": { "$ref": "#/entities/AiMessage" }, "description": "Gemini AI chat messages." },
     "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "User notifications." },
-    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Administrative audit trail." }
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Administrative audit trail." },
+    "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Official announcements managed by Head via backend routes." },
+    "/announcementDeliveries/{deliveryId}": { "schema": { "$ref": "#/entities/AnnouncementDelivery" }, "description": "Per-recipient announcement delivery ledger (server-written, Head read-only)." },
+    "/emailSuppressionList/{emailHash}": { "schema": { "$ref": "#/entities/EmailSuppressionEntry" }, "description": "Server-only hashed email suppression list." }
   }
 }

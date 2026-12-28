@@ -50,36 +50,47 @@ function recordSubmission(fingerprint: string) {
   }
 }
 
-const formSchema = z.object({
-  studentName: z.string().trim().min(2, 'Please enter the student name.').max(120),
-  parentName: z.string().trim().max(120),
-  contactPhone: z
-    .string()
-    .trim()
-    .min(8, 'Please enter a valid contact phone number.')
-    .max(30)
-    .refine((v) => v.replace(/\D/g, '').length >= 8, 'Phone number must include at least 8 digits.'),
-  email: z
-    .string()
-    .trim()
-    .max(180)
-    .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Please enter a valid email address or leave it blank.'),
-  educationLevel: z.enum([
-    'kindergarten',
-    'primary',
-    'school',
-    'intermediate',
-    'undergraduate',
-    'postgraduate',
-  ]),
-  currentClass: z.string().trim().max(80),
-  subjectsInterested: z.string().trim().min(2, 'Please specify the subjects or area of interest.').max(140),
-  preferredLanguage: z.enum(['english', 'telugu', 'both']),
-  learningMode: z.enum(['individual', 'group', 'undecided']),
-  learningMethod: z.enum(['offline', 'online', 'undecided']),
-  message: z.string().trim().max(1200),
-  consentToContact: z.boolean().refine((v) => v === true, 'Please confirm consent to be contacted.'),
-});
+const formSchema = z
+  .object({
+    studentName: z.string().trim().min(2, 'Please enter the student name.').max(120),
+    parentName: z.string().trim().max(120),
+    contactPhone: z
+      .string()
+      .trim()
+      .min(8, 'Please enter a valid contact phone number.')
+      .max(30)
+      .refine((v) => v.replace(/\D/g, '').length >= 8, 'Phone number must include at least 8 digits.'),
+    email: z
+      .string()
+      .trim()
+      .max(180)
+      .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Please enter a valid email address or leave it blank.'),
+    educationLevel: z.enum([
+      'kindergarten',
+      'primary',
+      'school',
+      'intermediate',
+      'undergraduate',
+      'postgraduate',
+    ]),
+    currentClass: z.string().trim().max(80),
+    subjectsInterested: z.string().trim().min(2, 'Please specify the subjects or area of interest.').max(140),
+    preferredLanguage: z.enum(['english', 'telugu', 'both']),
+    learningMode: z.enum(['individual', 'group', 'undecided']),
+    learningMethod: z.enum(['offline', 'online', 'undecided']),
+    message: z.string().trim().max(1200),
+    consentToContact: z.boolean().refine((v) => v === true, 'Please confirm consent to be contacted.'),
+    emailConsent: z.boolean().default(false),
+  })
+  .superRefine((val, ctx) => {
+    if (val.emailConsent && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.email.trim())) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['email'],
+        message: 'Please enter a valid email address if you want to receive reopening email notifications.',
+      });
+    }
+  });
 
 export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
   const { settings, user } = useAuth();
@@ -145,12 +156,15 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
     learningMethod: 'undecided' as LearningMethod,
     message: '',
     consentToContact: false,
+    emailConsent: false,
     website: '', // honeypot field for basic bot filtering
   });
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [referenceCode, setReferenceCode] = useState<string | null>(null);
+  const [emailAckQueued, setEmailAckQueued] = useState(false);
+  const [optedInEmailOnSubmit, setOptedInEmailOnSubmit] = useState(false);
 
   const isModeBlocked =
     (mode === 'application' && !isApplicationAllowed) ||
@@ -260,13 +274,16 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
             learningMethod: data.learningMethod,
             message: data.message || 'Interest registration submitted via website.',
             consentToContact: true,
+            emailConsent: Boolean(data.emailConsent),
             website: form.website,
           }),
         });
 
         if (apiResp.ok) {
-          const apiData = (await apiResp.json()) as { enquiryCode?: string };
+          const apiData = (await apiResp.json()) as { enquiryCode?: string; emailAckQueued?: boolean };
           recordSubmission(fingerprint);
+          setEmailAckQueued(Boolean(apiData.emailAckQueued));
+          setOptedInEmailOnSubmit(Boolean(data.emailConsent));
           setReferenceCode(apiData.enquiryCode || code);
         } else if (apiResp.status === 429 || apiResp.status === 400 || apiResp.status === 403) {
           const apiErr = (await apiResp.json().catch(() => ({}))) as { error?: string };
@@ -298,6 +315,7 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
         learningMethod: 'undecided',
         message: '',
         consentToContact: false,
+        emailConsent: false,
         website: '',
       });
     } catch (err) {
@@ -431,10 +449,21 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
             <p className="mt-3 text-xs text-slate-500">
               No payment was collected and no login account was created.
             </p>
+            {mode === 'interest' && optedInEmailOnSubmit && (
+              <p className="mt-2 text-xs text-slate-600 max-w-md mx-auto">
+                {emailAckQueued
+                  ? 'You opted in to official reopening emails. A confirmation email has been queued for your address, and you can unsubscribe anytime.'
+                  : 'You opted in to official reopening emails. Your email preference is recorded, and you will be notified if reopening is officially announced.'}
+              </p>
+            )}
             <div className="mt-6 flex flex-wrap justify-center gap-3">
               <button
                 type="button"
-                onClick={() => setReferenceCode(null)}
+                onClick={() => {
+                  setReferenceCode(null);
+                  setEmailAckQueued(false);
+                  setOptedInEmailOnSubmit(false);
+                }}
                 className="px-5 py-2.5 text-sm font-medium bg-[#0B1F3A] text-white rounded-lg hover:bg-[#1A3A68] cursor-pointer"
               >
                 Submit Another
@@ -512,11 +541,17 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="intake-email">
-                  Email Address <span className="text-slate-400 font-normal">(optional)</span>
+                  Email Address{' '}
+                  {mode === 'interest' && form.emailConsent ? (
+                    <span className="text-red-600">*</span>
+                  ) : (
+                    <span className="text-slate-400 font-normal">(optional)</span>
+                  )}
                 </label>
                 <input
                   id="intake-email"
                   type="email"
+                  required={mode === 'interest' && form.emailConsent}
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
                   className="w-full text-sm border border-slate-300 rounded-lg px-3.5 py-2.5 focus:border-[#1D4ED8] focus:outline-none"
@@ -634,20 +669,44 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
               />
             </div>
 
-            <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                required
-                checked={form.consentToContact}
-                onChange={(e) => setForm({ ...form, consentToContact: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0B1F3A] focus:ring-[#1D4ED8]"
-              />
-              <span>
-                I consent to Sri Gayatri Tuition Center storing these details solely to respond to this{' '}
-                {mode === 'application' ? 'admission application' : mode === 'waitlist' ? 'waiting list request' : 'enquiry / interest registration'}{' '}
-                if operations are active or resume.
-              </span>
-            </label>
+            <div className="space-y-3 pt-1">
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Why we collect this information: contact details are used solely to review your{' '}
+                {mode === 'application' ? 'admission application' : mode === 'waitlist' ? 'waiting list entry' : 'interest registration'}
+                {' '}and share official updates from Sri Gayatri Tuition Center. Details are never sold or shared for marketing.
+              </p>
+
+              <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  required
+                  checked={form.consentToContact}
+                  onChange={(e) => setForm({ ...form, consentToContact: e.target.checked })}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0B1F3A] focus:ring-[#1D4ED8]"
+                />
+                <span>
+                  I consent to Sri Gayatri Tuition Center storing these details solely to respond to this{' '}
+                  {mode === 'application' ? 'admission application' : mode === 'waitlist' ? 'waiting list request' : 'enquiry / interest registration'}{' '}
+                  if operations are active or resume.
+                </span>
+              </label>
+
+              {mode === 'interest' && (
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <input
+                    type="checkbox"
+                    checked={form.emailConsent}
+                    onChange={(e) => setForm({ ...form, emailConsent: e.target.checked })}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0B1F3A] focus:ring-[#1D4ED8]"
+                  />
+                  <span>
+                    <strong className="font-medium text-[#0B1F3A]">Optional email notification:</strong>{' '}
+                    Notify me by email if Sri Gayatri Tuition Center officially announces reopening or admissions.
+                    Requires a valid email address above. You can unsubscribe at any time without losing your enquiry record.
+                  </span>
+                </label>
+              )}
+            </div>
 
             {error && (
               <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2.5">

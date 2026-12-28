@@ -32,12 +32,14 @@ import {
   UserCheck,
   ArrowRightLeft,
   Archive,
+  Megaphone,
 } from 'lucide-react';
 const LazyBarChart = lazy(() => import('../../components/LazyBarChart'));
 import { PortalShell, type PortalNavItem } from '../../components/PortalShell';
 import { AiAssistantPanel } from '../../components/AiAssistantPanel';
 import { ReceiptModal } from '../../components/ReceiptModal';
 import { HeadAdmissionsTab } from '../../components/head/HeadAdmissionsTab';
+import { HeadAnnouncementsTab } from '../../components/head/HeadAnnouncementsTab';
 import { HeadStudentRecordsTab } from '../../components/head/HeadStudentRecordsTab';
 import { HeadPublicTeachersTab } from '../../components/head/HeadPublicTeachersTab';
 import { useAuth } from '../../context/AuthContext';
@@ -88,6 +90,7 @@ export function HeadPortal() {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState('');
   const [selectedReceipt, setSelectedReceipt] = useState<FeePaymentRecord | null>(null);
+  const [announcementPrefillTrigger, setAnnouncementPrefillTrigger] = useState(0);
 
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [admins, setAdmins] = useState<AdminUser[]>([]);
@@ -258,6 +261,7 @@ export function HeadPortal() {
   const navItems: PortalNavItem[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'admissions', label: 'Admissions', icon: ClipboardCheck, count: pendingApps.length },
+    { id: 'announcements', label: 'Official Announcements', icon: Megaphone },
     { id: 'studentRecords', label: 'Student Records', icon: UserCheck, count: studentRecords.length },
     { id: 'users', label: 'Users & Approvals', icon: Users, count: pendingUsers.length },
     { id: 'enquiries', label: 'Enquiries', icon: Mail, count: newEnquiries.length },
@@ -1135,6 +1139,18 @@ export function HeadPortal() {
               onSettingsSaved={refreshSettings}
               onToast={showToast}
               logAction={logAction}
+              onOpenAnnouncements={() => {
+                setAnnouncementPrefillTrigger((n) => n + 1);
+                setActiveTab('announcements');
+              }}
+            />
+          )}
+
+          {activeTab === 'announcements' && (
+            <HeadAnnouncementsTab
+              enquiries={enquiries}
+              onToast={showToast}
+              prefillTrigger={announcementPrefillTrigger}
             />
           )}
 

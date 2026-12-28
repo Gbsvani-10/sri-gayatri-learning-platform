@@ -290,3 +290,34 @@ export function formatTimestampDate(ts?: { toDate?: () => Date } | string | null
   }
   return '—';
 }
+
+export const ANNOUNCEMENT_TYPE_OPTIONS = [
+  { value: 'admissions_reopening', label: 'Admissions Reopening' },
+  { value: 'admissions_open', label: 'Admissions Open' },
+  { value: 'important_update', label: 'Important Centre Update' },
+  { value: 'admission_deadline', label: 'Admission Deadline' },
+  { value: 'general_announcement', label: 'General Announcement' },
+] as const;
+
+export const REOPENING_ANNOUNCEMENT_TEMPLATE = {
+  type: 'admissions_reopening' as const,
+  subject: 'Official Announcement: Admissions Reopening – Sri Gayatri Tuition Center',
+  body: `Dear Parent/Guardian,
+
+Thank you for registering your interest in Sri Gayatri Tuition Center.
+
+We are pleased to inform you that admissions are now officially open.
+
+Parents and students who wish to enroll can submit an admission application through our official website using the link below:
+
+[Application Link]
+
+Please note that submitting an interest registration earlier does not automatically confirm admission or reserve a seat. Please submit the official admission application if you would like to proceed.
+
+Our team will review all submitted applications and contact families regarding the next steps.
+
+Thank you for your patience and interest.
+
+Warm regards,
+Sri Gayatri Tuition Center`,
+};

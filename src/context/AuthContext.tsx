@@ -194,6 +194,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const initStartedRef = useRef(false);
   const unsubRef = useRef<(() => void) | null>(null);
+  const lastLoadedUidRef = useRef<string | null>(null);
+  const profileRequestIdRef = useRef(0);
 
   const isBootstrappedHead =
     Boolean(user?.email && emailVerified && user.email.toLowerCase() === BOOTSTRAPPED_HEAD_EMAIL.toLowerCase());
@@ -210,27 +212,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loadUserProfile = useCallback(async (firebaseUser: User | null) => {
+    const requestId = ++profileRequestIdRef.current;
     if (!firebaseUser) {
+      lastLoadedUidRef.current = null;
       setProfile(null);
       setIsAdminFlag(false);
+      setProfileLoading(false);
       return;
+    }
+    if (lastLoadedUidRef.current !== firebaseUser.uid) {
+      // PL-2: Immediately clear previous user's role/admin flags when switching accounts.
+      setProfile(null);
+      setIsAdminFlag(false);
+      lastLoadedUidRef.current = firebaseUser.uid;
     }
     setProfileLoading(true);
     try {
       const { fb, fsMod } = await loadFirebaseModules();
       const profileRef = fsMod.doc(fb.db, 'profiles', firebaseUser.uid);
       const snap = await fsMod.getDoc(profileRef);
+      if (profileRequestIdRef.current !== requestId) return;
       if (snap.exists()) {
         setProfile(snap.data() as UserProfile);
       } else {
         setProfile(null);
       }
       const adminSnap = await fsMod.getDoc(fsMod.doc(fb.db, 'admins', firebaseUser.uid));
+      if (profileRequestIdRef.current !== requestId) return;
       setIsAdminFlag(adminSnap.exists());
     } catch (error) {
+      if (profileRequestIdRef.current !== requestId) return;
       console.error('Failed to load profile:', error);
+      setIsAdminFlag(false);
     } finally {
-      setProfileLoading(false);
+      if (profileRequestIdRef.current === requestId) {
+        setProfileLoading(false);
+      }
     }
   }, []);
 
@@ -478,6 +495,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const { fb, authMod } = await loadFirebaseModules();
     await authMod.signOut(fb.auth);
     safeSetSessionHint(false);
+    lastLoadedUidRef.current = null;
+    profileRequestIdRef.current += 1;
     setEmailVerified(false);
     setProfile(null);
     setIsAdminFlag(false);
@@ -489,10 +508,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return fb.auth.currentUser.getIdToken();
   };
 
-  const isHead = isBootstrappedHead || (emailVerified && profile?.role === 'head');
-  const isAdmin =
-    isBootstrappedHead ||
-    (emailVerified && (isAdminFlag || profile?.role === 'admin' || profile?.role === 'head'));
+  // Strictly matches backend/Firestore rules: only bootstrapped Head or verified /admins/{uid} doc grants admin access.
+  const isHead = isBootstrappedHead || (emailVerified && isAdminFlag && profile?.role === 'head');
+  const isAdmin = isBootstrappedHead || (emailVerified && isAdminFlag);
 
   return (
     <AuthContext.Provider

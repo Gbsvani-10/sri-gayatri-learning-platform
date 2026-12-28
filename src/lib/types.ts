@@ -89,6 +89,12 @@ export interface EnquiryRecord {
   learningMethod?: LearningMethod;
   consentToContact?: boolean;
   consentRecordedAt?: Timestamp;
+  emailConsent?: boolean;
+  emailUnsubscribed?: boolean;
+  unsubscribedAt?: Timestamp;
+  emailSuppressed?: boolean;
+  suppressionReason?: string;
+  lastNotificationSentAt?: Timestamp;
   message: string;
   status: 'new' | 'contacted' | 'follow_up' | 'converted' | 'closed';
   createdAt?: Timestamp;
@@ -424,4 +430,105 @@ export interface AuditLogRecord {
   targetId: string;
   details: string;
   createdAt?: Timestamp;
+}
+
+export type AnnouncementType =
+  | 'admissions_reopening'
+  | 'admissions_open'
+  | 'important_update'
+  | 'admission_deadline'
+  | 'general_announcement';
+
+export type AnnouncementTargetMode = 'all' | 'education_level' | 'selected';
+
+export interface EmailConfigStatus {
+  configured: boolean;
+  provider: string;
+  apiKeyConfigured?: boolean;
+  fromConfigured: boolean;
+  fromName: string;
+  webhookConfigured: boolean;
+  unsubscribeConfigured?: boolean;
+  suppressionSaltConfigured?: boolean;
+  durableStoreAvailable: boolean;
+  batchSize: number;
+  rateLimitPerSec: number;
+  publicAppUrl: string;
+  warnings: string[];
+}
+
+export interface AnnouncementRecord {
+  id: string;
+  type: AnnouncementType;
+  title: string;
+  body: string;
+  applicationUrl?: string;
+  targetMode: AnnouncementTargetMode;
+  targetLevels?: EducationLevel[];
+  selectedEnquiryIds?: string[];
+  notifyInApp?: boolean;
+  status: 'draft' | 'sending' | 'recovering' | 'completed' | 'completed_with_errors' | 'cancelled';
+  createdByUid?: string;
+  createdByEmail?: string;
+  approvedByUid?: string;
+  approvedByEmail?: string;
+  totalScannedCount?: number;
+  eligibleCount: number;
+  excludedCount?: number;
+  processedCount?: number;
+  acceptedCount: number;
+  deliveredCount: number;
+  failedCount: number;
+  bouncedCount: number;
+  complainedCount: number;
+  unknownOutcomeCount?: number;
+  inFlightCount?: number;
+  pendingCount: number;
+  recoveryCount?: number;
+  inAppCreatedCount?: number;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  approvedAt?: string | null;
+  sentAt?: string | null;
+  lastRecoveredAt?: string | null;
+}
+
+export interface AnnouncementDeliveryRecord {
+  id: string;
+  announcementId: string;
+  enquiryId: string;
+  studentName?: string;
+  educationLevel?: string;
+  recipientMasked: string;
+  status:
+    | 'pending'
+    | 'in_flight'
+    | 'accepted'
+    | 'delivered'
+    | 'failed'
+    | 'bounced'
+    | 'complained'
+    | 'unknown_outcome';
+  providerMessageId?: string;
+  attempts: number;
+  retryable?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  webhookEventType?: string;
+  lastAttemptAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface EligibleRecipientPreview {
+  totalScanned: number;
+  eligibleCount: number;
+  totalExcluded: number;
+  excludedCounts: Record<string, number>;
+  recipients: Array<{
+    id: string;
+    studentName: string;
+    educationLevel: string;
+    maskedEmail: string;
+  }>;
+  nextCursor: string | null;
 }

@@ -283,6 +283,20 @@ export function hashClientKey(raw: string, salt: string = ''): string {
   return crypto.createHash('sha256').update(input).digest('hex').slice(0, 24);
 }
 
+export function resolveRateLimitSalt(
+  env: NodeJS.ProcessEnv = process.env,
+  disallowedSalts: string[] = [],
+): string | null {
+  const isProd = (env.NODE_ENV || '').toLowerCase() === 'production';
+  const minLen = isProd ? 32 : 16;
+  const disallowed = new Set(disallowedSalts.map((s) => s.trim()).filter(Boolean));
+  const raw = (env.RATE_LIMIT_SALT || '').trim();
+  if (!raw || raw.length < minLen || disallowed.has(raw)) {
+    return null;
+  }
+  return raw;
+}
+
 export function computeRateLimitBucketKey(
   scope: string,
   rawIdentifier: string,
@@ -322,3 +336,34 @@ export function extractFirestoreField(
   if (typeof val.booleanValue === 'boolean') return val.booleanValue;
   return null;
 }
+
+/**
+ * Strictly mirrors firestore.rules `isAdmin()`:
+ * ONLY a verified bootstrapped Head account or a verified user present in `/admins/{uid}`
+ * is authorized to manage official announcements. A `profiles.role` field alone NEVER grants access.
+ */
+export function isAuthorizedAnnouncementAdmin(
+  resolved: {
+    isBootstrappedHead: boolean;
+    isAdminDoc: boolean;
+    profile?: TrustedProfileSnapshot | null;
+  },
+  emailVerified: boolean,
+): boolean {
+  if (!emailVerified) return false;
+  return Boolean(resolved.isBootstrappedHead || resolved.isAdminDoc);
+}
+
+/**
+ * Enforces onlinePaymentsEnabled uniformly unless an explicit backend opt-in flag
+ * (ALLOW_ADMIN_PAYMENT_TEST=true) permits an authorized administrator to smoke-test checkout.
+ */
+export function isOnlinePaymentAllowed(
+  onlinePaymentsEnabled: boolean,
+  isAdmin: boolean,
+  allowAdminTestMode: boolean,
+): boolean {
+  if (onlinePaymentsEnabled) return true;
+  return Boolean(isAdmin && allowAdminTestMode);
+}
+

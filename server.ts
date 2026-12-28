@@ -13,7 +13,10 @@ import {
   authorizeAiRole,
   extractFirestoreField,
   hashClientKey,
+  isAuthorizedAnnouncementAdmin,
+  isOnlinePaymentAllowed,
   normalizeEnquiryDedupKey,
+  resolveRateLimitSalt,
   validateAuthoritativePayment,
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
@@ -35,6 +38,33 @@ import {
   recordWebhookRefundTx,
 } from './server/durableStore.ts';
 import { logStructured } from './server/logger.ts';
+import {
+  buildEnquiryAckEmailContent,
+  createUnsubscribeToken,
+  getEmailConfigStatus,
+  isValidEmailAddress,
+  isValidWebhookSecret,
+  maskEmail,
+  normalizeEmail,
+  resolveAnnouncementSecrets,
+  sendEmailWithResend,
+  verifyResendWebhookSignature,
+  verifyUnsubscribeToken,
+} from './server/emailService.ts';
+import {
+  applyUnsubscribeRecord,
+  cancelAnnouncementDraft,
+  computeEligiblePreview,
+  createAnnouncementDraft,
+  dispatchAnnouncementSend,
+  isEmailSuppressed,
+  listAnnouncementDeliveries,
+  listAnnouncements,
+  readUnsubscribeStatus,
+  recordEmailWebhookEvent,
+  recoverAbandonedAnnouncementLock,
+  retryFailedAnnouncementDeliveries,
+} from './server/announcementStore.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -75,7 +105,11 @@ app.use((req, res, next) => {
 const COMPRESSIBLE_EXT = /\.(js|css|html|svg|xml|txt|json)$/i;
 app.use((req, res, next) => {
   const acceptEncoding = String(req.headers['accept-encoding'] || '');
-  if (!acceptEncoding.includes('gzip') || req.path.startsWith('/api/payments/razorpay/webhook')) {
+  if (
+    !acceptEncoding.includes('gzip') ||
+    req.path.startsWith('/api/payments/razorpay/webhook') ||
+    req.path.startsWith('/api/webhooks/email')
+  ) {
     next();
     return;
   }
@@ -123,14 +157,27 @@ const geminiClient = process.env.GEMINI_API_KEY
     })
   : null;
 
-// Salted hash seed for distributed rate limit keys (never stores raw IPs or emails in Firestore)
-const RATE_LIMIT_SALT = process.env.RATE_LIMIT_SALT || firebaseConfig.projectId;
+// Public identifiers that must NEVER be reused as unsubscribe HMAC secrets, suppression salts, or rate-limit salts
+const DISALLOWED_SECRET_VALUES = [firebaseConfig.projectId];
+// Persistent salted hash seed for distributed rate limit keys (never falls back to public projectId)
+const RATE_LIMIT_SALT = resolveRateLimitSalt(process.env, DISALLOWED_SECRET_VALUES);
+function getAnnouncementSecrets() {
+  return resolveAnnouncementSecrets(process.env, DISALLOWED_SECRET_VALUES);
+}
 
 async function enforceDistributedRateLimit(
   res: Response,
   checks: Array<{ scope: string; identifier: string; windowMs: number; maxRequests: number }>,
   exceededMessage: string,
 ): Promise<boolean> {
+  if (!RATE_LIMIT_SALT) {
+    logStructured('error', 'rate_limit_salt_missing');
+    res.status(503).json({
+      error: 'Request protection service is not fully configured on the backend.',
+      code: 'RATE_LIMIT_SALT_NOT_CONFIGURED',
+    });
+    return false;
+  }
   try {
     for (const check of checks) {
       const result = await consumeDurableRateLimit(adminApp, {
@@ -289,6 +336,122 @@ app.post(
   },
 );
 
+/**
+ * CRITICAL: Register Resend / Svix email webhook with express.raw() BEFORE express.json()
+ * so HMAC-SHA256 signature verification runs strictly on the original raw request bytes.
+ */
+app.post(
+  '/api/webhooks/email',
+  express.raw({ type: 'application/json', limit: '1mb' }),
+  async (req: Request, res: Response) => {
+    const webhookSecret = (process.env.EMAIL_WEBHOOK_SECRET || '').trim();
+    if (!isValidWebhookSecret(webhookSecret, DISALLOWED_SECRET_VALUES, process.env)) {
+      res.status(503).json({ error: 'Email webhook secret is not properly configured.' });
+      return;
+    }
+
+    const rawBody = req.body;
+    if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
+      res.status(400).json({ error: 'Expected raw JSON webhook payload.' });
+      return;
+    }
+
+    const svixId = String(req.headers['svix-id'] || '');
+    const svixTimestamp = String(req.headers['svix-timestamp'] || '');
+    const svixSignature = String(req.headers['svix-signature'] || '');
+    const valid = verifyResendWebhookSignature(
+      rawBody,
+      { svixId, svixTimestamp, svixSignature },
+      webhookSecret,
+    );
+    if (!valid) {
+      logStructured('warn', 'email_webhook_invalid_signature');
+      res.status(400).json({ error: 'Invalid email webhook signature.' });
+      return;
+    }
+
+    let payload: {
+      type?: string;
+      data?: {
+        email_id?: string;
+        to?: string[] | string;
+      };
+    };
+    try {
+      payload = JSON.parse(rawBody.toString('utf8'));
+    } catch {
+      res.status(400).json({ error: 'Malformed email webhook JSON.' });
+      return;
+    }
+
+    const eventType = String(payload.type || 'unknown');
+    const providerMessageId = String(payload.data?.email_id || '').trim();
+    const toRaw = payload.data?.to;
+    const recipientEmail = Array.isArray(toRaw)
+      ? typeof toRaw[0] === 'string'
+        ? toRaw[0]
+        : undefined
+      : typeof toRaw === 'string'
+        ? toRaw
+        : undefined;
+
+    const handledTypes = new Set([
+      'email.delivered',
+      'email.bounced',
+      'email.complained',
+      'email.failed',
+      'email.delivery_delayed',
+    ]);
+    if (!handledTypes.has(eventType)) {
+      res.status(200).json({ received: true, ignored: true, event: eventType });
+      return;
+    }
+
+    const secrets = getAnnouncementSecrets();
+    if (!secrets.suppressionSalt) {
+      logStructured('error', 'email_webhook_suppression_salt_missing', { eventType });
+      res.status(503).json({
+        error: 'EMAIL_SUPPRESSION_SALT is not configured on the backend.',
+        code: 'SUPPRESSION_SALT_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    try {
+      const result = await recordEmailWebhookEvent(adminApp, {
+        eventId: svixId || `${eventType}_${providerMessageId}`,
+        eventType,
+        providerMessageId,
+        recipientEmail,
+        suppressionSalt: secrets.suppressionSalt,
+        disallowedSalts: DISALLOWED_SECRET_VALUES,
+      });
+      logStructured('info', 'email_webhook_processed', {
+        eventType,
+        duplicate: result.duplicate,
+        updated: result.updated,
+      });
+      res.status(200).json({
+        received: true,
+        duplicate: result.duplicate,
+        updated: result.updated,
+        event: eventType,
+      });
+    } catch (err) {
+      if (err instanceof DurableStoreUnavailableError) {
+        logStructured('error', 'email_webhook_store_unavailable', { eventType, reason: err.message });
+        res.status(503).json({ error: 'Durable announcement store is unavailable.' });
+        return;
+      }
+      logStructured('error', 'email_webhook_error', {
+        eventType,
+        reason: err instanceof Error ? err.message : 'unknown',
+      });
+      res.status(500).json({ error: 'Email webhook processing failed.' });
+    }
+  },
+);
+
 // Standard JSON parsing for all non-webhook API routes
 app.use(express.json({ limit: '1mb' }));
 
@@ -381,6 +544,29 @@ async function resolveTrustedCallerRole(user: NonNullable<AuthenticatedRequest['
     isAdminDoc: adminRes.exists,
     profile,
   };
+}
+
+async function requireHeadOrAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const user = req.user;
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  try {
+    const resolved = await resolveTrustedCallerRole(user);
+    const isAuthorized = isAuthorizedAnnouncementAdmin(resolved, user.emailVerified);
+    if (!isAuthorized) {
+      res.status(403).json({ error: 'Only an authorized Tuition Center Head or Admin can manage official announcements.' });
+      return;
+    }
+    next();
+  } catch (err) {
+    logStructured('warn', 'head_role_resolution_failed', {
+      uid: user.uid,
+      reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+    });
+    res.status(503).json({ error: 'Unable to verify administrator privileges right now.' });
+  }
 }
 
 // Client-supplied role is intentionally omitted and NEVER trusted!
@@ -541,42 +727,60 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
 });
 
 // Public Interest Enquiry endpoint with server-side rate limiting, honeypot, normalization & dedup
-const publicEnquirySchema = z.object({
-  enquiryCode: z.string().trim().max(40).optional(),
-  fullName: z.string().trim().min(2).max(120),
-  parentName: z.string().trim().max(120).optional().default(''),
-  email: z
-    .string()
-    .trim()
-    .max(180)
-    .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Invalid email format.')
-    .optional()
-    .default(''),
-  phone: z
-    .string()
-    .trim()
-    .min(8)
-    .max(30)
-    .refine((v) => v.replace(/\D/g, '').length >= 8, 'Phone number must include at least 8 digits.'),
-  educationLevel: z.enum([
-    'kindergarten',
-    'primary',
-    'school',
-    'intermediate',
-    'undergraduate',
-    'postgraduate',
-  ]),
-  currentClass: z.string().trim().max(80).optional().default(''),
-  subject: z.string().trim().min(2).max(140),
-  preferredLanguage: z.enum(['english', 'telugu', 'both']).default('both'),
-  learningMode: z.enum(['individual', 'group', 'undecided']).default('undecided'),
-  learningMethod: z.enum(['offline', 'online', 'undecided']).default('undecided'),
-  message: z.string().trim().max(1200).optional().default(''),
-  consentToContact: z.boolean().refine((v) => v === true, 'Consent is required.'),
-  website: z.string().max(200).optional().default(''),
-});
+const publicEnquirySchema = z
+  .object({
+    enquiryCode: z.string().trim().max(40).optional(),
+    fullName: z.string().trim().min(2).max(120),
+    parentName: z.string().trim().max(120).optional().default(''),
+    email: z
+      .string()
+      .trim()
+      .max(180)
+      .refine((v) => v === '' || isValidEmailAddress(v), 'Invalid email format.')
+      .optional()
+      .default(''),
+    phone: z
+      .string()
+      .trim()
+      .min(8)
+      .max(30)
+      .refine((v) => v.replace(/\D/g, '').length >= 8, 'Phone number must include at least 8 digits.'),
+    educationLevel: z.enum([
+      'kindergarten',
+      'primary',
+      'school',
+      'intermediate',
+      'undergraduate',
+      'postgraduate',
+    ]),
+    currentClass: z.string().trim().max(80).optional().default(''),
+    subject: z.string().trim().min(2).max(140),
+    preferredLanguage: z.enum(['english', 'telugu', 'both']).default('both'),
+    learningMode: z.enum(['individual', 'group', 'undecided']).default('undecided'),
+    learningMethod: z.enum(['offline', 'online', 'undecided']).default('undecided'),
+    message: z.string().trim().max(1200).optional().default(''),
+    consentToContact: z.boolean().refine((v) => v === true, 'Consent is required.'),
+    emailConsent: z.boolean().optional().default(false),
+    website: z.string().max(200).optional().default(''),
+  })
+  .superRefine((val, ctx) => {
+    if (val.emailConsent && !isValidEmailAddress(val.email)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['email'],
+        message: 'A valid email address is required to receive official reopening email announcements.',
+      });
+    }
+  });
 
 app.post('/api/enquiries', async (req: Request, res: Response) => {
+  if (!RATE_LIMIT_SALT) {
+    res.status(503).json({
+      error: 'Request protection service is not fully configured on the backend.',
+      code: 'RATE_LIMIT_SALT_NOT_CONFIGURED',
+    });
+    return;
+  }
   const clientKey = hashClientKey(String(req.ip || req.headers['x-forwarded-for'] || 'anon'), RATE_LIMIT_SALT);
   const allowed = await enforceDistributedRateLimit(
     res,
@@ -604,6 +808,7 @@ app.post('/api/enquiries', async (req: Request, res: Response) => {
   }
 
   const d = parsed.data;
+  const normalizedEmail = d.email ? normalizeEmail(d.email) : '';
   const dedupKey = normalizeEnquiryDedupKey({
     fullName: d.fullName,
     phone: d.phone,
@@ -621,7 +826,7 @@ app.post('/api/enquiries', async (req: Request, res: Response) => {
         enquiryCode: code,
         fullName: d.fullName,
         ...(d.parentName ? { parentName: d.parentName } : {}),
-        ...(d.email ? { email: d.email } : {}),
+        ...(normalizedEmail ? { email: normalizedEmail } : {}),
         phone: d.phone,
         educationLevel: d.educationLevel,
         ...(d.currentClass ? { currentClass: d.currentClass } : {}),
@@ -629,6 +834,8 @@ app.post('/api/enquiries', async (req: Request, res: Response) => {
         preferredLanguage: d.preferredLanguage,
         learningMode: d.learningMode,
         learningMethod: d.learningMethod,
+        emailConsent: Boolean(d.emailConsent && normalizedEmail),
+        emailUnsubscribed: false,
         message: d.message || 'Interest registration submitted via website.',
       },
     });
@@ -644,7 +851,62 @@ app.post('/api/enquiries', async (req: Request, res: Response) => {
       });
       return;
     }
-    res.status(201).json({ accepted: true, id: result.id, enquiryCode: code });
+
+    let emailAckQueued = false;
+    const emailCfg = getEmailConfigStatus(process.env, DISALLOWED_SECRET_VALUES);
+    const secrets = getAnnouncementSecrets();
+    if (
+      d.emailConsent &&
+      normalizedEmail &&
+      result.id &&
+      emailCfg.configured &&
+      secrets.unsubscribeSecret &&
+      secrets.suppressionSalt
+    ) {
+      let suppressed = false;
+      try {
+        suppressed = await isEmailSuppressed(adminApp, normalizedEmail, secrets.suppressionSalt, {
+          disallowedSalts: DISALLOWED_SECRET_VALUES,
+        });
+      } catch {
+        // Fail closed on ack email if suppression lookup fails
+        suppressed = true;
+      }
+      if (!suppressed) {
+        emailAckQueued = true;
+        const unsubToken = createUnsubscribeToken(result.id, normalizedEmail, secrets.unsubscribeSecret);
+        const unsubscribeUrl = `${emailCfg.publicAppUrl}/unsubscribe?token=${encodeURIComponent(unsubToken)}`;
+        const ack = buildEnquiryAckEmailContent({
+          studentName: d.fullName,
+          enquiryCode: code,
+          unsubscribeUrl,
+          publicAppUrl: emailCfg.publicAppUrl,
+        });
+        void sendEmailWithResend({
+          to: normalizedEmail,
+          subject: ack.subject,
+          html: ack.html,
+          text: ack.text,
+          unsubscribeUrl,
+          idempotencyKey: `enq_ack_${result.id}`,
+          tags: [{ name: 'kind', value: 'enquiry_ack' }],
+          disallowedSalts: DISALLOWED_SECRET_VALUES,
+        })
+          .then((ackRes) => {
+            if (!ackRes.ok) {
+              logStructured('warn', 'enquiry_ack_email_failed', {
+                enquiryId: result.id,
+                errorCode: ackRes.errorCode || 'unknown',
+              });
+            }
+          })
+          .catch(() => {
+            logStructured('warn', 'enquiry_ack_email_error', { enquiryId: result.id });
+          });
+      }
+    }
+
+    res.status(201).json({ accepted: true, id: result.id, enquiryCode: code, emailAckQueued });
   } catch (err) {
     if (err instanceof DurableStoreUnavailableError) {
       res.status(503).json({
@@ -659,6 +921,697 @@ app.post('/api/enquiries', async (req: Request, res: Response) => {
     res.status(500).json({ error: 'Unable to submit enquiry right now. Please try again later.' });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Public Signed Unsubscribe Endpoints (supports browser + RFC 8058 One-Click)
+// ---------------------------------------------------------------------------
+app.get('/api/announcements/unsubscribe', async (req: Request, res: Response) => {
+  if (!RATE_LIMIT_SALT) {
+    res.status(503).json({
+      error: 'Request protection service is not fully configured on the backend.',
+      code: 'RATE_LIMIT_SALT_NOT_CONFIGURED',
+    });
+    return;
+  }
+  const clientKey = hashClientKey(String(req.ip || req.headers['x-forwarded-for'] || 'anon'), RATE_LIMIT_SALT);
+  const allowed = await enforceDistributedRateLimit(
+    res,
+    [{ scope: 'unsub_get', identifier: clientKey, windowMs: 60_000, maxRequests: 20 }],
+    'Too many unsubscribe status requests. Please wait a moment.',
+  );
+  if (!allowed) return;
+
+  const secrets = getAnnouncementSecrets();
+  if (!secrets.unsubscribeSecret) {
+    res.status(503).json({
+      valid: false,
+      error: 'Unsubscribe verification is not configured on the backend.',
+      code: 'UNSUBSCRIBE_SECRET_NOT_CONFIGURED',
+    });
+    return;
+  }
+  if (!secrets.suppressionSalt) {
+    res.status(503).json({
+      valid: false,
+      error: 'Email suppression secret is not configured on the backend.',
+      code: 'SUPPRESSION_SALT_NOT_CONFIGURED',
+    });
+    return;
+  }
+
+  const token = typeof req.query.token === 'string' ? req.query.token : '';
+  const verified = verifyUnsubscribeToken(token, secrets.unsubscribeSecret);
+  if (!verified.valid || !verified.enquiryId || !verified.email) {
+    res.status(400).json({ valid: false, error: 'Invalid or corrupted unsubscribe link.' });
+    return;
+  }
+
+  try {
+    const status = await readUnsubscribeStatus(adminApp, {
+      enquiryId: verified.enquiryId,
+      email: verified.email,
+      suppressionSalt: secrets.suppressionSalt,
+      disallowedSalts: DISALLOWED_SECRET_VALUES,
+    });
+    if (!status.found) {
+      res.status(404).json({ valid: false, error: 'Subscription record not found.' });
+      return;
+    }
+    res.status(200).json({
+      valid: true,
+      maskedEmail: maskEmail(verified.email),
+      alreadyUnsubscribed: status.alreadyUnsubscribed,
+    });
+  } catch (err) {
+    if (err instanceof DurableStoreUnavailableError) {
+      res.status(503).json({
+        error: 'Unsubscribe service is temporarily unavailable. Please try again later.',
+        code: 'DURABLE_STORE_UNAVAILABLE',
+      });
+      return;
+    }
+    logStructured('error', 'unsubscribe_status_error', {
+      reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+    });
+    res.status(500).json({ error: 'Unable to check subscription status right now.' });
+  }
+});
+
+app.post(
+  '/api/announcements/unsubscribe',
+  express.urlencoded({ extended: false }),
+  async (req: Request, res: Response) => {
+    if (!RATE_LIMIT_SALT) {
+      res.status(503).json({
+        error: 'Request protection service is not fully configured on the backend.',
+        code: 'RATE_LIMIT_SALT_NOT_CONFIGURED',
+      });
+      return;
+    }
+    const clientKey = hashClientKey(String(req.ip || req.headers['x-forwarded-for'] || 'anon'), RATE_LIMIT_SALT);
+    const allowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'unsub_post', identifier: clientKey, windowMs: 60_000, maxRequests: 20 }],
+      'Too many unsubscribe requests. Please wait a moment.',
+    );
+    if (!allowed) return;
+
+    const secrets = getAnnouncementSecrets();
+    if (!secrets.unsubscribeSecret) {
+      res.status(503).json({
+        error: 'Unsubscribe verification is not configured on the backend.',
+        code: 'UNSUBSCRIBE_SECRET_NOT_CONFIGURED',
+      });
+      return;
+    }
+    if (!secrets.suppressionSalt) {
+      res.status(503).json({
+        error: 'Email suppression secret is not configured on the backend.',
+        code: 'SUPPRESSION_SALT_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+    const bodyToken =
+      req.body && typeof (req.body as Record<string, unknown>).token === 'string'
+        ? String((req.body as Record<string, unknown>).token)
+        : '';
+    const token = bodyToken || queryToken;
+
+    const verified = verifyUnsubscribeToken(token, secrets.unsubscribeSecret);
+    if (!verified.valid || !verified.enquiryId || !verified.email) {
+      res.status(400).json({ error: 'Invalid or corrupted unsubscribe link.' });
+      return;
+    }
+
+    try {
+      const result = await applyUnsubscribeRecord(adminApp, {
+        enquiryId: verified.enquiryId,
+        email: verified.email,
+        suppressionSalt: secrets.suppressionSalt,
+        disallowedSalts: DISALLOWED_SECRET_VALUES,
+      });
+      if (!result.found) {
+        res.status(404).json({ error: 'Subscription record not found.' });
+        return;
+      }
+      res.status(200).json({
+        unsubscribed: true,
+        alreadyUnsubscribed: result.alreadyUnsubscribed,
+        maskedEmail: maskEmail(verified.email),
+      });
+    } catch (err) {
+      if (err instanceof DurableStoreUnavailableError) {
+        res.status(503).json({
+          error: 'Unsubscribe service is temporarily unavailable. Please try again later.',
+          code: 'DURABLE_STORE_UNAVAILABLE',
+        });
+        return;
+      }
+      logStructured('error', 'unsubscribe_apply_error', {
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+      });
+      res.status(500).json({ error: 'Unable to process unsubscribe request right now.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------------
+// Head/Admin Official Announcements API (strict server-side authorization)
+// ---------------------------------------------------------------------------
+const announcementTypeSchema = z.enum([
+  'admissions_reopening',
+  'admissions_open',
+  'important_update',
+  'admission_deadline',
+  'general_announcement',
+]);
+
+const announcementTargetModeSchema = z.enum(['all', 'education_level', 'selected']);
+
+const educationLevelEnumSchema = z.enum([
+  'kindergarten',
+  'primary',
+  'school',
+  'intermediate',
+  'undergraduate',
+  'postgraduate',
+]);
+
+const eligiblePreviewSchema = z.object({
+  targetMode: announcementTargetModeSchema.default('all'),
+  targetLevels: z.array(educationLevelEnumSchema).max(6).optional().default([]),
+  selectedEnquiryIds: z
+    .array(z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/))
+    .max(500)
+    .optional()
+    .default([]),
+  previewLimit: z.number().int().min(1).max(500).optional(),
+  cursor: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/).nullable().optional(),
+});
+
+const createAnnouncementSchema = z.object({
+  type: announcementTypeSchema,
+  title: z.string().trim().min(5).max(180),
+  body: z.string().trim().min(20).max(6000),
+  applicationUrl: z.string().trim().max(300).optional().default(''),
+  targetMode: announcementTargetModeSchema.default('all'),
+  targetLevels: z.array(educationLevelEnumSchema).max(6).optional().default([]),
+  selectedEnquiryIds: z
+    .array(z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/))
+    .max(500)
+    .optional()
+    .default([]),
+  notifyInApp: z.boolean().optional().default(true),
+});
+
+const sendAnnouncementSchema = z.object({
+  confirmed: z.literal(true),
+});
+
+const announcementIdParamSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+
+app.get('/api/announcements/status', requireAuth, requireHeadOrAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const user = req.user!;
+  const allowed = await enforceDistributedRateLimit(
+    res,
+    [{ scope: 'ann_status_min', identifier: user.uid, windowMs: 60_000, maxRequests: 60 }],
+    'Too many announcement status requests. Please wait a moment.',
+  );
+  if (!allowed) return;
+  const emailCfg = getEmailConfigStatus(process.env, DISALLOWED_SECRET_VALUES);
+  const storeStatus = await probeDurableStore(adminApp);
+  res.status(200).json({
+    ...emailCfg,
+    durableStoreAvailable: storeStatus.available,
+  });
+});
+
+app.get('/api/announcements', requireAuth, requireHeadOrAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const user = req.user!;
+  const allowed = await enforceDistributedRateLimit(
+    res,
+    [{ scope: 'ann_list_min', identifier: user.uid, windowMs: 60_000, maxRequests: 60 }],
+    'Too many announcement list requests. Please wait a moment.',
+  );
+  if (!allowed) return;
+  try {
+    const items = await listAnnouncements(adminApp, 50);
+    res.status(200).json({ announcements: items });
+  } catch (err) {
+    if (err instanceof DurableStoreUnavailableError) {
+      res.status(503).json({
+        error: 'Durable announcement storage is unavailable in this environment.',
+        code: 'DURABLE_STORE_UNAVAILABLE',
+      });
+      return;
+    }
+    logStructured('error', 'announcements_list_error', {
+      reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+    });
+    res.status(500).json({ error: 'Unable to load announcements right now.' });
+  }
+});
+
+app.post(
+  '/api/announcements/eligible-preview',
+  requireAuth,
+  requireHeadOrAdmin,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const allowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'ann_preview_min', identifier: user.uid, windowMs: 60_000, maxRequests: 60 }],
+      'Too many recipient preview requests. Please wait a moment.',
+    );
+    if (!allowed) return;
+    const parsed = eligiblePreviewSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid recipient filter.' });
+      return;
+    }
+    const secrets = getAnnouncementSecrets();
+    if (!secrets.suppressionSalt) {
+      res.status(503).json({
+        error: 'EMAIL_SUPPRESSION_SALT is not configured on the backend.',
+        code: 'SUPPRESSION_SALT_NOT_CONFIGURED',
+      });
+      return;
+    }
+    try {
+      const preview = await computeEligiblePreview(
+        adminApp,
+        {
+          targetMode: parsed.data.targetMode,
+          targetLevels: parsed.data.targetLevels,
+          selectedEnquiryIds: parsed.data.selectedEnquiryIds,
+        },
+        secrets.suppressionSalt,
+        {
+          previewLimit: parsed.data.previewLimit,
+          cursor: parsed.data.cursor,
+          disallowedSalts: DISALLOWED_SECRET_VALUES,
+        },
+      );
+      res.status(200).json(preview);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SECRETS_NOT_CONFIGURED') {
+        res.status(503).json({
+          error: 'EMAIL_SUPPRESSION_SALT is not properly configured on the backend.',
+          code: 'SECRETS_NOT_CONFIGURED',
+        });
+        return;
+      }
+      if (err instanceof DurableStoreUnavailableError) {
+        res.status(503).json({
+          error: 'Durable enquiry storage is unavailable in this environment.',
+          code: 'DURABLE_STORE_UNAVAILABLE',
+        });
+        return;
+      }
+      logStructured('error', 'announcements_preview_error', {
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+      });
+      res.status(500).json({ error: 'Unable to compute eligible recipients right now.' });
+    }
+  },
+);
+
+app.post(
+  '/api/announcements',
+  requireAuth,
+  requireHeadOrAdmin,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const allowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'ann_create_hr', identifier: user.uid, windowMs: 60 * 60 * 1000, maxRequests: 30 }],
+      'Too many announcement drafts created in the past hour. Please wait before creating another.',
+    );
+    if (!allowed) return;
+    const parsed = createAnnouncementSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please complete all announcement fields.' });
+      return;
+    }
+    const secrets = getAnnouncementSecrets();
+    if (!secrets.suppressionSalt) {
+      res.status(503).json({
+        error: 'EMAIL_SUPPRESSION_SALT is not configured on the backend.',
+        code: 'SUPPRESSION_SALT_NOT_CONFIGURED',
+      });
+      return;
+    }
+    try {
+      const created = await createAnnouncementDraft(adminApp, {
+        ...parsed.data,
+        actorUid: user.uid,
+        actorEmail: user.email || user.uid,
+        suppressionSalt: secrets.suppressionSalt,
+        disallowedSalts: DISALLOWED_SECRET_VALUES,
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SECRETS_NOT_CONFIGURED') {
+        res.status(503).json({
+          error: 'EMAIL_SUPPRESSION_SALT is not properly configured on the backend.',
+          code: 'SECRETS_NOT_CONFIGURED',
+        });
+        return;
+      }
+      if (err instanceof DurableStoreUnavailableError) {
+        res.status(503).json({
+          error: 'Durable announcement storage is unavailable in this environment.',
+          code: 'DURABLE_STORE_UNAVAILABLE',
+        });
+        return;
+      }
+      logStructured('error', 'announcement_create_error', {
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+      });
+      res.status(500).json({ error: 'Unable to save announcement draft.' });
+    }
+  },
+);
+
+app.post(
+  '/api/announcements/:id/send',
+  requireAuth,
+  requireHeadOrAdmin,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const idCheck = announcementIdParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid announcement ID.' });
+      return;
+    }
+    const bodyCheck = sendAnnouncementSchema.safeParse(req.body);
+    if (!bodyCheck.success) {
+      res.status(400).json({ error: 'Explicit confirmation is required before sending bulk announcement emails.' });
+      return;
+    }
+
+    const allowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'ann_send_hr', identifier: user.uid, windowMs: 60 * 60 * 1000, maxRequests: 10 }],
+      'Too many announcement send requests in the past hour. Please wait before sending again.',
+    );
+    if (!allowed) return;
+
+    const secrets = getAnnouncementSecrets();
+    if (!secrets.unsubscribeSecret || !secrets.suppressionSalt) {
+      res.status(503).json({
+        error: 'Persistent UNSUBSCRIBE_TOKEN_SECRET and EMAIL_SUPPRESSION_SALT must be configured on the backend before sending.',
+        code: 'SECRETS_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    try {
+      const result = await dispatchAnnouncementSend(adminApp, {
+        announcementId: idCheck.data,
+        actorUid: user.uid,
+        actorEmail: user.email || user.uid,
+        unsubscribeSecret: secrets.unsubscribeSecret,
+        suppressionSalt: secrets.suppressionSalt,
+        disallowedSalts: DISALLOWED_SECRET_VALUES,
+      });
+      if (result.notFound) {
+        res.status(404).json({ error: 'Announcement not found.' });
+        return;
+      }
+      if (result.cancelled) {
+        res.status(409).json({ error: 'This announcement draft was cancelled and cannot be sent.' });
+        return;
+      }
+      res.status(200).json(result);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SECRETS_NOT_CONFIGURED') {
+        res.status(503).json({
+          error: 'Persistent UNSUBSCRIBE_TOKEN_SECRET and EMAIL_SUPPRESSION_SALT must be configured before sending.',
+          code: 'SECRETS_NOT_CONFIGURED',
+        });
+        return;
+      }
+      if (err instanceof Error && err.message === 'EMAIL_NOT_CONFIGURED') {
+        res.status(503).json({
+          error: 'Email provider credentials are not fully configured on the backend. Set EMAIL_API_KEY, EMAIL_FROM_EMAIL, and EMAIL_WEBHOOK_SECRET before sending.',
+          code: 'EMAIL_NOT_CONFIGURED',
+        });
+        return;
+      }
+      if (err instanceof DurableStoreUnavailableError) {
+        res.status(503).json({
+          error: 'Durable announcement storage is unavailable in this environment.',
+          code: 'DURABLE_STORE_UNAVAILABLE',
+        });
+        return;
+      }
+      logStructured('error', 'announcement_send_error', {
+        announcementId: idCheck.data,
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+      });
+      res.status(500).json({ error: 'Failed to dispatch announcement emails.' });
+    }
+  },
+);
+
+app.post(
+  '/api/announcements/:id/retry',
+  requireAuth,
+  requireHeadOrAdmin,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const idCheck = announcementIdParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid announcement ID.' });
+      return;
+    }
+
+    const allowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'ann_retry_hr', identifier: user.uid, windowMs: 60 * 60 * 1000, maxRequests: 10 }],
+      'Too many retry requests in the past hour. Please wait before retrying.',
+    );
+    if (!allowed) return;
+
+    const secrets = getAnnouncementSecrets();
+    if (!secrets.unsubscribeSecret || !secrets.suppressionSalt) {
+      res.status(503).json({
+        error: 'Persistent UNSUBSCRIBE_TOKEN_SECRET and EMAIL_SUPPRESSION_SALT must be configured on the backend before retrying.',
+        code: 'SECRETS_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    try {
+      const outcome = await retryFailedAnnouncementDeliveries(adminApp, {
+        announcementId: idCheck.data,
+        actorUid: user.uid,
+        actorEmail: user.email || user.uid,
+        unsubscribeSecret: secrets.unsubscribeSecret,
+        suppressionSalt: secrets.suppressionSalt,
+        disallowedSalts: DISALLOWED_SECRET_VALUES,
+      });
+      res.status(200).json(outcome);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SECRETS_NOT_CONFIGURED') {
+        res.status(503).json({
+          error: 'Persistent UNSUBSCRIBE_TOKEN_SECRET and EMAIL_SUPPRESSION_SALT must be configured before retrying.',
+          code: 'SECRETS_NOT_CONFIGURED',
+        });
+        return;
+      }
+      if (err instanceof Error && err.message === 'EMAIL_NOT_CONFIGURED') {
+        res.status(503).json({
+          error: 'Email provider credentials are not fully configured on the backend. Set EMAIL_API_KEY, EMAIL_FROM_EMAIL, and EMAIL_WEBHOOK_SECRET before retrying.',
+          code: 'EMAIL_NOT_CONFIGURED',
+        });
+        return;
+      }
+      if (err instanceof Error && err.message === 'ACTIVE_SEND_IN_PROGRESS') {
+        res.status(409).json({
+          error: 'This announcement is currently sending or recovering. Wait for completion or recover an expired lock first.',
+          code: 'ACTIVE_SEND_IN_PROGRESS',
+        });
+        return;
+      }
+      if (err instanceof Error && err.message === 'NOT_FOUND') {
+        res.status(404).json({ error: 'Announcement not found.' });
+        return;
+      }
+      if (err instanceof Error && err.message === 'CANCELLED') {
+        res.status(409).json({ error: 'Cancelled announcements cannot be retried.' });
+        return;
+      }
+      if (err instanceof DurableStoreUnavailableError) {
+        res.status(503).json({
+          error: 'Durable announcement storage is unavailable in this environment.',
+          code: 'DURABLE_STORE_UNAVAILABLE',
+        });
+        return;
+      }
+      logStructured('error', 'announcement_retry_error', {
+        announcementId: idCheck.data,
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+      });
+      res.status(500).json({ error: 'Unable to retry failed deliveries right now.' });
+    }
+  },
+);
+
+app.post(
+  '/api/announcements/:id/cancel',
+  requireAuth,
+  requireHeadOrAdmin,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const idCheck = announcementIdParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid announcement ID.' });
+      return;
+    }
+    const allowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'ann_cancel_hr', identifier: user.uid, windowMs: 60 * 60 * 1000, maxRequests: 30 }],
+      'Too many announcement cancel requests in the past hour. Please wait before trying again.',
+    );
+    if (!allowed) return;
+    try {
+      const outcome = await cancelAnnouncementDraft(adminApp, {
+        announcementId: idCheck.data,
+        actorUid: user.uid,
+        actorEmail: user.email || user.uid,
+      });
+      if (!outcome.ok) {
+        res.status(outcome.reason === 'not_found' ? 404 : 409).json({
+          error:
+            outcome.reason === 'not_found'
+              ? 'Announcement not found.'
+              : 'This announcement has already started sending or completed and cannot be cancelled.',
+        });
+        return;
+      }
+      res.status(200).json({ cancelled: true });
+    } catch (err) {
+      if (err instanceof DurableStoreUnavailableError) {
+        res.status(503).json({
+          error: 'Durable announcement storage is unavailable in this environment.',
+          code: 'DURABLE_STORE_UNAVAILABLE',
+        });
+        return;
+      }
+      logStructured('error', 'announcement_cancel_error', {
+        announcementId: idCheck.data,
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+      });
+      res.status(500).json({ error: 'Unable to cancel announcement right now.' });
+    }
+  },
+);
+
+app.post(
+  '/api/announcements/:id/recover',
+  requireAuth,
+  requireHeadOrAdmin,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const idCheck = announcementIdParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid announcement ID.' });
+      return;
+    }
+    const allowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'ann_recover_hr', identifier: user.uid, windowMs: 60 * 60 * 1000, maxRequests: 20 }],
+      'Too many send recovery requests in the past hour. Please wait before trying again.',
+    );
+    if (!allowed) return;
+    try {
+      const outcome = await recoverAbandonedAnnouncementLock(adminApp, {
+        announcementId: idCheck.data,
+        actorUid: user.uid,
+        actorEmail: user.email || user.uid,
+      });
+      if (!outcome.recovered) {
+        if (outcome.reason === 'not_found') {
+          res.status(404).json({ error: 'Announcement not found.' });
+          return;
+        }
+        const message =
+          outcome.reason === 'lease_active'
+            ? 'This send or recovery lease is still active and cannot be recovered until it expires.'
+            : outcome.reason === 'lease_lost'
+              ? 'Another operation took ownership of this announcement during recovery. Please refresh and check its status.'
+              : 'This announcement is not currently in a recoverable sending or recovering state.';
+        res.status(409).json({ error: message, reason: outcome.reason });
+        return;
+      }
+      res.status(200).json(outcome);
+    } catch (err) {
+      if (err instanceof DurableStoreUnavailableError) {
+        res.status(503).json({
+          error: 'Durable announcement storage is unavailable in this environment.',
+          code: 'DURABLE_STORE_UNAVAILABLE',
+        });
+        return;
+      }
+      logStructured('error', 'announcement_recover_error', {
+        announcementId: idCheck.data,
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+      });
+      res.status(500).json({ error: 'Unable to recover announcement send right now.' });
+    }
+  },
+);
+
+app.get(
+  '/api/announcements/:id/deliveries',
+  requireAuth,
+  requireHeadOrAdmin,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const allowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'ann_deliveries_min', identifier: user.uid, windowMs: 60_000, maxRequests: 60 }],
+      'Too many delivery history requests. Please wait a moment.',
+    );
+    if (!allowed) return;
+    const idCheck = announcementIdParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid announcement ID.' });
+      return;
+    }
+    const rawCursor = typeof req.query.cursor === 'string' && req.query.cursor.trim() ? req.query.cursor.trim() : null;
+    if (rawCursor && !/^[a-zA-Z0-9_-]{1,128}$/.test(rawCursor)) {
+      res.status(400).json({ error: 'Invalid delivery cursor.' });
+      return;
+    }
+    const rawLimit = Number(req.query.limit);
+    const limitVal = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.floor(rawLimit)) : 100;
+    try {
+      const page = await listAnnouncementDeliveries(adminApp, idCheck.data, {
+        limit: limitVal,
+        cursor: rawCursor,
+      });
+      res.status(200).json(page);
+    } catch (err) {
+      if (err instanceof DurableStoreUnavailableError) {
+        res.status(503).json({
+          error: 'Durable announcement storage is unavailable in this environment.',
+          code: 'DURABLE_STORE_UNAVAILABLE',
+        });
+        return;
+      }
+      logStructured('error', 'announcement_deliveries_error', {
+        announcementId: idCheck.data,
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+      });
+      res.status(500).json({ error: 'Unable to load delivery history right now.' });
+    }
+  },
+);
 
 // Razorpay status endpoint (never exposes secrets)
 app.get('/api/payments/razorpay/config', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
@@ -738,7 +1691,8 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
     const onlinePaymentsEnabled = settingsDoc.exists && settingsDoc.fields
       ? Boolean(extractFirestoreField(settingsDoc.fields as never, 'onlinePaymentsEnabled'))
       : false;
-    if (!onlinePaymentsEnabled && !isAdmin) {
+    const allowAdminPaymentTest = process.env.ALLOW_ADMIN_PAYMENT_TEST === 'true';
+    if (!isOnlinePaymentAllowed(onlinePaymentsEnabled, isAdmin, allowAdminPaymentTest)) {
       res.status(403).json({ error: 'Online payments are currently disabled by the Tuition Center Head.' });
       return;
     }
@@ -1056,14 +2010,23 @@ app.get('/api/health', async (_req, res) => {
   const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
   const razorpayKeysConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
   const razorpayWebhookConfigured = Boolean(process.env.RAZORPAY_WEBHOOK_SECRET);
+  const emailCfg = getEmailConfigStatus(process.env, DISALLOWED_SECRET_VALUES);
   const storeStatus = await probeDurableStore(adminApp);
   const configWarnings: string[] = [];
   if (!geminiConfigured) configWarnings.push('GEMINI_API_KEY missing');
   if (!razorpayKeysConfigured) configWarnings.push('Razorpay API keys missing');
   if (!razorpayWebhookConfigured) configWarnings.push('RAZORPAY_WEBHOOK_SECRET missing');
+  if (!emailCfg.configured) {
+    configWarnings.push(
+      'Transactional email provider not fully configured (requires EMAIL_API_KEY, EMAIL_FROM_EMAIL, and EMAIL_WEBHOOK_SECRET)',
+    );
+  }
+  if (!emailCfg.unsubscribeConfigured) configWarnings.push('UNSUBSCRIBE_TOKEN_SECRET missing or invalid');
+  if (!emailCfg.suppressionSaltConfigured) configWarnings.push('EMAIL_SUPPRESSION_SALT missing or invalid');
+  if (!RATE_LIMIT_SALT) configWarnings.push('RATE_LIMIT_SALT missing or invalid');
   if (!storeStatus.available) {
     configWarnings.push(
-      'Firestore Admin durable store unavailable (online payments, distributed rate limiting, and enquiry dedup fail closed)',
+      'Firestore Admin durable store unavailable (online payments, distributed rate limiting, enquiry dedup, and bulk announcements fail closed)',
     );
   }
 
@@ -1073,6 +2036,11 @@ app.get('/api/health', async (_req, res) => {
     razorpayConfigured: razorpayKeysConfigured && razorpayWebhookConfigured && storeStatus.available,
     razorpayKeysConfigured,
     razorpayWebhookConfigured,
+    emailConfigured: emailCfg.configured,
+    emailWebhookConfigured: emailCfg.webhookConfigured,
+    unsubscribeSecretConfigured: emailCfg.unsubscribeConfigured,
+    suppressionSaltConfigured: emailCfg.suppressionSaltConfigured,
+    rateLimitSaltConfigured: Boolean(RATE_LIMIT_SALT),
     durablePaymentStoreConfigured: storeStatus.configured,
     durablePaymentStoreAvailable: storeStatus.available,
     distributedRateLimiterAvailable: storeStatus.available,
