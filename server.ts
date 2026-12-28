@@ -11,10 +11,14 @@ import { z } from 'zod';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import {
   authorizeAiRole,
+  DEFAULT_RAZORPAY_TIMEOUT_MS,
+  deriveRazorpayWebhookEventId,
   extractFirestoreField,
   hashClientKey,
   isAuthorizedAnnouncementAdmin,
+  isFetchTimeoutError,
   isOnlinePaymentAllowed,
+  isValidRazorpayWebhookSecret,
   normalizeEnquiryDedupKey,
   normalizeIntakeDedupKey,
   resolveRateLimitSalt,
@@ -44,6 +48,7 @@ import {
   buildPublicHealthResponse,
   isPayloadWithinLimit,
   publicAdmissionSchema,
+  publicEnquirySchema,
   publicWaitingListSchema,
 } from './server/intakeValidation.ts';
 import { logStructured } from './server/logger.ts';
@@ -221,11 +226,27 @@ app.post(
   '/api/payments/razorpay/webhook',
   express.raw({ type: 'application/json', limit: '1mb' }),
   async (req: Request, res: Response) => {
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
-    if (!webhookSecret) {
-      res.status(503).json({ error: 'Webhook secret is not configured.' });
+    const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+    if (!isValidRazorpayWebhookSecret(webhookSecret, DISALLOWED_SECRET_VALUES, process.env)) {
+      res.status(503).json({ error: 'Webhook secret is not properly configured.' });
       return;
     }
+
+    if (!RATE_LIMIT_SALT) {
+      logStructured('error', 'razorpay_webhook_rate_limit_salt_missing');
+      res.status(503).json({
+        error: 'Request protection service is not fully configured on the backend.',
+        code: 'RATE_LIMIT_SALT_NOT_CONFIGURED',
+      });
+      return;
+    }
+    const clientKey = hashClientKey(String(req.ip || req.headers['x-forwarded-for'] || 'anon'), RATE_LIMIT_SALT);
+    const webhookAllowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'rzp_wh_min', identifier: clientKey, windowMs: 60_000, maxRequests: 120 }],
+      'Too many webhook requests. Please retry shortly.',
+    );
+    if (!webhookAllowed) return;
 
     const rawBody = req.body;
     if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
@@ -271,11 +292,12 @@ app.post(
     const eventType = String(parsed.event || 'unknown');
     const paymentEntity = parsed.payload?.payment?.entity;
     const refundEntity = parsed.payload?.refund?.entity;
-    const rawEventId = String(
-      req.headers['x-razorpay-event-id'] ||
-        `${eventType}_${paymentEntity?.id || refundEntity?.id || 'none'}`,
+    const eventId = deriveRazorpayWebhookEventId(
+      req.headers['x-razorpay-event-id'],
+      eventType,
+      paymentEntity?.id || refundEntity?.id,
+      rawBody,
     );
-    const eventId = rawEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 140);
 
     try {
       if (eventType === 'payment.captured' && paymentEntity?.id && paymentEntity.order_id && paymentEntity.status === 'captured') {
@@ -735,54 +757,12 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
   }
 });
 
-// Public Interest Enquiry endpoint with server-side rate limiting, honeypot, normalization & dedup
-const publicEnquirySchema = z
-  .object({
-    enquiryCode: z.string().trim().max(40).optional(),
-    fullName: z.string().trim().min(2).max(120),
-    parentName: z.string().trim().max(120).optional().default(''),
-    email: z
-      .string()
-      .trim()
-      .max(180)
-      .refine((v) => v === '' || isValidEmailAddress(v), 'Invalid email format.')
-      .optional()
-      .default(''),
-    phone: z
-      .string()
-      .trim()
-      .min(8)
-      .max(30)
-      .refine((v) => v.replace(/\D/g, '').length >= 8, 'Phone number must include at least 8 digits.'),
-    educationLevel: z.enum([
-      'kindergarten',
-      'primary',
-      'school',
-      'intermediate',
-      'undergraduate',
-      'postgraduate',
-    ]),
-    currentClass: z.string().trim().max(80).optional().default(''),
-    subject: z.string().trim().min(2).max(140),
-    preferredLanguage: z.enum(['english', 'telugu', 'both']).default('both'),
-    learningMode: z.enum(['individual', 'group', 'undecided']).default('undecided'),
-    learningMethod: z.enum(['offline', 'online', 'undecided']).default('undecided'),
-    message: z.string().trim().max(1200).optional().default(''),
-    consentToContact: z.boolean().refine((v) => v === true, 'Consent is required.'),
-    emailConsent: z.boolean().optional().default(false),
-    website: z.string().max(200).optional().default(''),
-  })
-  .superRefine((val, ctx) => {
-    if (val.emailConsent && !isValidEmailAddress(val.email)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['email'],
-        message: 'A valid email address is required to receive official reopening email announcements.',
-      });
-    }
-  });
-
+// Public Interest Enquiry endpoint with 32 KB limit, strict Zod schema, server-side rate limiting, honeypot, normalization & dedup
 app.post('/api/enquiries', async (req: Request, res: Response) => {
+  if (!isPayloadWithinLimit(req.body, req.headers['content-length'])) {
+    res.status(413).json({ error: 'Submission payload is too large.' });
+    return;
+  }
   if (!RATE_LIMIT_SALT) {
     res.status(503).json({
       error: 'Request protection service is not fully configured on the backend.',
@@ -1837,14 +1817,15 @@ app.get(
 app.get('/api/payments/razorpay/config', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
   const keyId = process.env.RAZORPAY_KEY_ID || '';
   const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
-  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
+  const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+  const webhookConfigured = isValidRazorpayWebhookSecret(webhookSecret, DISALLOWED_SECRET_VALUES, process.env);
   const storeStatus = await probeDurableStore(adminApp);
-  const configured = Boolean(keyId && keySecret && webhookSecret && storeStatus.available);
+  const configured = Boolean(keyId && keySecret && webhookConfigured && storeStatus.available);
   res.json({
     configured,
     keyId: keyId && keySecret ? keyId : null,
     durableStoreAvailable: storeStatus.available,
-    webhookConfigured: Boolean(webhookSecret),
+    webhookConfigured,
   });
 });
 
@@ -1979,11 +1960,21 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
           payerUid: user.uid,
         },
       }),
+      signal: AbortSignal.timeout(DEFAULT_RAZORPAY_TIMEOUT_MS),
     });
 
-    const data = (await rzResp.json()) as { id?: string; amount?: number; currency?: string; error?: { description?: string } };
+    const data = (await rzResp.json().catch(() => ({}))) as {
+      id?: string;
+      amount?: number;
+      currency?: string;
+      error?: { code?: string };
+    };
     if (!rzResp.ok || !data.id) {
-      res.status(502).json({ error: data.error?.description || 'Failed to create Razorpay order.' });
+      logStructured('warn', 'razorpay_order_upstream_rejected', {
+        status: rzResp.status,
+        errorCode: data.error?.code || 'unknown',
+      });
+      res.status(502).json({ error: 'Failed to create Razorpay order. Please try again later.' });
       return;
     }
 
@@ -2013,6 +2004,11 @@ app.post('/api/payments/razorpay/create-order', requireAuth, async (req: Authent
       res.status(503).json({ error: err.message });
       return;
     }
+    if (isFetchTimeoutError(err)) {
+      logStructured('warn', 'razorpay_order_timeout', { feeAccountId });
+      res.status(504).json({ error: 'Payment gateway request timed out. Please try again later.' });
+      return;
+    }
     logStructured('error', 'razorpay_order_error', {
       reason: err instanceof Error ? err.message : 'unknown',
     });
@@ -2033,6 +2029,14 @@ app.post('/api/payments/razorpay/verify', requireAuth, async (req: Authenticated
     res.status(503).json({ error: 'Razorpay verification credentials are not configured.' });
     return;
   }
+
+  const user = req.user!;
+  const verifyAllowed = await enforceDistributedRateLimit(
+    res,
+    [{ scope: 'rzp_verify_min', identifier: user.uid, windowMs: 60_000, maxRequests: 20 }],
+    'Too many payment verification attempts. Please wait a minute before retrying.',
+  );
+  if (!verifyAllowed) return;
 
   const parsed = verifyPaymentSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -2056,7 +2060,7 @@ app.post('/api/payments/razorpay/verify', requireAuth, async (req: Authenticated
       res.status(404).json({ verified: false, error: 'Payment order not found in authoritative ledger.' });
       return;
     }
-    if (storedOrder.payerUid !== req.user!.uid) {
+    if (storedOrder.payerUid !== user.uid) {
       res.status(403).json({ verified: false, error: 'Payment order does not belong to the signed-in account.' });
       return;
     }
@@ -2065,13 +2069,20 @@ app.post('/api/payments/razorpay/verify', requireAuth, async (req: Authenticated
     const [orderResp, paymentResp] = await Promise.all([
       fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpay_order_id)}`, {
         headers: { Authorization: `Basic ${authHeader}` },
+        signal: AbortSignal.timeout(DEFAULT_RAZORPAY_TIMEOUT_MS),
       }),
       fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(razorpay_payment_id)}`, {
         headers: { Authorization: `Basic ${authHeader}` },
+        signal: AbortSignal.timeout(DEFAULT_RAZORPAY_TIMEOUT_MS),
       }),
     ]);
 
     if (!orderResp.ok || !paymentResp.ok) {
+      logStructured('warn', 'razorpay_verify_upstream_rejected', {
+        orderId: razorpay_order_id,
+        orderStatus: orderResp.status,
+        paymentStatus: paymentResp.status,
+      });
       res.status(502).json({ verified: false, error: 'Could not verify transaction details with Razorpay.' });
       return;
     }
@@ -2165,6 +2176,11 @@ app.post('/api/payments/razorpay/verify', requireAuth, async (req: Authenticated
       res.status(err.statusCode).json({ verified: false, error: err.message });
       return;
     }
+    if (isFetchTimeoutError(err)) {
+      logStructured('warn', 'razorpay_verify_timeout', { orderId: razorpay_order_id });
+      res.status(504).json({ verified: false, error: 'Payment verification request timed out. Please retry shortly.' });
+      return;
+    }
     logStructured('error', 'razorpay_verify_error', {
       reason: err instanceof Error ? err.message : 'unknown',
     });
@@ -2249,7 +2265,11 @@ app.get(
     res.setHeader('Cache-Control', 'no-store');
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
     const razorpayKeysConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
-    const razorpayWebhookConfigured = Boolean(process.env.RAZORPAY_WEBHOOK_SECRET);
+    const razorpayWebhookConfigured = isValidRazorpayWebhookSecret(
+      process.env.RAZORPAY_WEBHOOK_SECRET,
+      DISALLOWED_SECRET_VALUES,
+      process.env,
+    );
     const emailCfg = getEmailConfigStatus(process.env, DISALLOWED_SECRET_VALUES);
     const storeStatus = await probeDurableStore(adminApp);
 

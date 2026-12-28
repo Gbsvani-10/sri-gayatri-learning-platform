@@ -44,7 +44,7 @@ Full-stack multi-user education management platform built with **React**, **Type
   - `GET /api/announcements/unsubscribe`, `POST /api/announcements/unsubscribe` — HMAC-signed unsubscribe with distributed rate limits and fail-closed `503` when secrets are missing.
   - `POST /api/webhooks/email` — Raw-body Resend/Svix HMAC-SHA256 webhook verification (`24–64` decoded bytes in production), idempotent event tracking, and hashed suppression list updates.
 - **Head/Admin official announcements (`requireAuth` + `requireHeadOrAdmin` + distributed rate limits):**
-  - `GET /api/announcements/status`, `GET /api/announcements`, `POST /api/announcements/eligible-preview`, `POST /api/announcements`, `POST /api/announcements/:id/send`, `POST /api/announcements/:id/retry-failed`, `POST /api/announcements/:id/recover`, `POST /api/announcements/:id/cancel`, `GET /api/announcements/:id/deliveries`.
+  - `GET /api/announcements/status`, `GET /api/announcements`, `POST /api/announcements/eligible-preview`, `POST /api/announcements`, `POST /api/announcements/:id/send`, `POST /api/announcements/:id/retry`, `POST /api/announcements/:id/recover`, `POST /api/announcements/:id/cancel`, `GET /api/announcements/:id/deliveries`.
 - **AI assistant:**
   - `POST /api/ai/chat` — Server-side Gemini (`@google/genai`), verified Firebase ID token, Firestore-derived role check, distributed rate limits.
 - **Payments (disabled by default):**
@@ -83,11 +83,14 @@ bun run build                   # Cross-platform production build (cross-env)
 > If running with **npm** in a local environment without Bun, note that no `package-lock.json` is committed; `npm install` resolves against `package.json`, and scripts (`build` via `cross-env`, `clean` via Node `fs.rmSync`) work on both Windows PowerShell 5.1 and Linux/macOS.
 
 ### Reviewed Lifecycle Scripts
-Only four packages in `package.json` declare lifecycle scripts:
-- `esbuild` (`postinstall: node install.js`) — links/validates the platform-specific `esbuild` binary used by Vite and `tsx`.
-- `@google/genai` (`preinstall` no-op; `prepare` dev-only).
-- `firebase-admin` (`prepare` dev-only — does not run on consumer installs).
-- `recharts` (`prepare: husky || true` dev-only — does not run on consumer installs).
+Direct and transitive packages that declare install/lifecycle scripts (Bun blocks untrusted scripts by default during `bun install`):
+- `@google/genai@2.32.0` (`preinstall: echo 'preinstall: no-op'`; `prepare` dev-only) — no-op; **keep blocked**.
+- `protobufjs@7.6.6` *(transitive via `@google/genai`)* (`postinstall: node scripts/postinstall`) — checks `versionScheme` mismatch and only prints a warning to `stderr`; **keep blocked**.
+- `@firebase/util@1.15.4` *(transitive via `firebase` / `@firebase/*`)* (`postinstall: node ./postinstall.js`) — reads `FIREBASE_WEBAPP_CONFIG` if set, optionally fetches Firebase web config, and writes `dist/postinstall.{js,mjs}`. Not needed here because the app uses explicit config from `firebase-applet-config.json`; **keep blocked**.
+- `esbuild@0.28.2` (`postinstall: node install.js`) — validates/links the platform-specific `esbuild` binary used by Vite and `tsx`.
+- `firebase-admin@14.7.0` (`prepare` dev-only) and `recharts@3.11.3` (`prepare: husky || true` dev-only) — do not run on consumer installs.
+
+Blocked lifecycle scripts are intentionally **not** auto-trusted or executed by default. Only approve `esbuild` if your platform requires its install check.
 
 ## Environment Variables
 See `.env.example` for placeholders (never commit real secrets). Key server-only variables include `GEMINI_API_KEY`, `RATE_LIMIT_SALT`, `PUBLIC_APP_URL`, `EMAIL_API_KEY`, `EMAIL_FROM_EMAIL`, `EMAIL_WEBHOOK_SECRET`, `UNSUBSCRIBE_TOKEN_SECRET`, `EMAIL_SUPPRESSION_SALT`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, and `ALLOW_ADMIN_PAYMENT_TEST=false`.

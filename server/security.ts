@@ -190,16 +190,54 @@ export function verifyRazorpayPaymentSignature(
   return safeTimingEqualHex(expected, signature);
 }
 
+export const DEFAULT_RAZORPAY_TIMEOUT_MS = 15_000;
+
+export function isFetchTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return err.name === 'TimeoutError' || err.name === 'AbortError';
+}
+
+export function isValidRazorpayWebhookSecret(
+  rawSecret: string | undefined | null,
+  disallowedValues: string[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const secret = String(rawSecret || '').trim();
+  if (!secret) return false;
+  const disallowed = new Set(disallowedValues.map((s) => s.trim()).filter(Boolean));
+  if (disallowed.has(secret)) return false;
+  const isProd = (env.NODE_ENV || '').toLowerCase() === 'production';
+  return secret.length >= (isProd ? 32 : 16);
+}
+
+export function deriveRazorpayWebhookEventId(
+  headerEventId: unknown,
+  eventType: string,
+  entityId: string | undefined,
+  rawBody: Buffer,
+): string {
+  const rawHeader = typeof headerEventId === 'string' ? headerEventId.trim() : '';
+  if (rawHeader) {
+    const cleaned = rawHeader.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 140);
+    if (cleaned) return cleaned;
+  }
+  const safeEvent = String(eventType || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const safeEntity = String(entityId || 'body').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const digest = crypto.createHash('sha256').update(rawBody).digest('hex').slice(0, 24);
+  return `${safeEvent}_${safeEntity}_${digest}`.slice(0, 140);
+}
+
 export function verifyRazorpayWebhookSignature(
   rawBody: Buffer,
   signature: string,
   webhookSecret: string,
 ): boolean {
-  if (!Buffer.isBuffer(rawBody) || rawBody.length === 0 || !signature || !webhookSecret) {
+  const normalizedSecret = String(webhookSecret || '').trim();
+  if (!Buffer.isBuffer(rawBody) || rawBody.length === 0 || !signature || !normalizedSecret) {
     return false;
   }
   const expected = crypto
-    .createHmac('sha256', webhookSecret)
+    .createHmac('sha256', normalizedSecret)
     .update(rawBody)
     .digest('hex');
   return safeTimingEqualHex(expected, signature);

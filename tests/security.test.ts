@@ -6,11 +6,15 @@ import {
   authorizeAiRole,
   computeRateLimitBucketKey,
   computeRazorpayPaymentSignature,
+  DEFAULT_RAZORPAY_TIMEOUT_MS,
+  deriveRazorpayWebhookEventId,
   extractFirestoreField,
   hashClientKey,
   IdempotencyLedger,
+  isFetchTimeoutError,
   isOnlinePaymentAllowed,
   isPaymentTransitionAllowed,
+  isValidRazorpayWebhookSecret,
   normalizeEnquiryDedupKey,
   normalizeIntakeDedupKey,
   resolveRateLimitSalt,
@@ -27,6 +31,7 @@ import {
   isPayloadWithinLimit,
   isWaitingListOpen,
   publicAdmissionSchema,
+  publicEnquirySchema,
   publicWaitingListSchema,
 } from '../server/intakeValidation.ts';
 import { sanitizeLogMeta, scrubSensitiveText } from '../server/logger.ts';
@@ -857,6 +862,162 @@ test('Issue 3: public pages and AI grounding state historical school-to-M.Tech. 
   assert.match(home, /Kindergarten \(Proposed\)/);
 });
 
+test('Regression M-1: Razorpay webhook validates secret strength, trims whitespace, rate-limits before HMAC, and prevents event ID collisions', () => {
+  const projectId = 'fundamental-effort-rm2sj';
+  const devEnv = { NODE_ENV: 'development' } as NodeJS.ProcessEnv;
+  const prodEnv = { NODE_ENV: 'production' } as NodeJS.ProcessEnv;
 
+  // Empty, whitespace-only, short, and disallowed secrets rejected
+  assert.equal(isValidRazorpayWebhookSecret(undefined, [projectId], devEnv), false);
+  assert.equal(isValidRazorpayWebhookSecret('', [projectId], devEnv), false);
+  assert.equal(isValidRazorpayWebhookSecret('   \t\n  ', [projectId], devEnv), false);
+  assert.equal(isValidRazorpayWebhookSecret('short_secret', [projectId], devEnv), false);
+  assert.equal(isValidRazorpayWebhookSecret(projectId, [projectId], devEnv), false);
+  assert.equal(isValidRazorpayWebhookSecret(`  ${projectId}  `, [projectId], devEnv), false);
 
+  // Dev requires >= 16 trimmed chars; production requires >= 32 trimmed chars
+  assert.equal(isValidRazorpayWebhookSecret('a'.repeat(16), [projectId], devEnv), true);
+  assert.equal(isValidRazorpayWebhookSecret(`  ${'a'.repeat(15)}  `, [projectId], devEnv), false);
+  assert.equal(isValidRazorpayWebhookSecret('a'.repeat(31), [projectId], prodEnv), false);
+  assert.equal(isValidRazorpayWebhookSecret(`  ${'a'.repeat(32)}  `, [projectId], prodEnv), true);
 
+  // Webhook signature verification trims secret and rejects whitespace-only secret
+  const paddedSecret = `  ${'w'.repeat(32)}  `;
+  const rawBody = Buffer.from('{"event":"payment.captured","payload":{"payment":{"entity":{"id":"pay_1"}}}}', 'utf8');
+  const sig = crypto.createHmac('sha256', 'w'.repeat(32)).update(rawBody).digest('hex');
+  assert.equal(verifyRazorpayWebhookSignature(rawBody, sig, paddedSecret), true);
+  assert.equal(verifyRazorpayWebhookSignature(rawBody, sig, '   '), false);
+
+  // Event ID derivation honors sanitized header and avoids *_none collisions via SHA-256 fallback
+  assert.equal(
+    deriveRazorpayWebhookEventId('  evt_rzp:123/456  ', 'payment.captured', 'pay_1', rawBody),
+    'evt_rzp_123_456',
+  );
+  const bodyA = Buffer.from('{"event":"payment.failed","seq":1}', 'utf8');
+  const bodyB = Buffer.from('{"event":"payment.failed","seq":2}', 'utf8');
+  const idA1 = deriveRazorpayWebhookEventId(undefined, 'payment.failed', undefined, bodyA);
+  const idA2 = deriveRazorpayWebhookEventId('', 'payment.failed', undefined, bodyA);
+  const idB = deriveRazorpayWebhookEventId(undefined, 'payment.failed', undefined, bodyB);
+  assert.equal(idA1, idA2); // Identical retry deduplicates
+  assert.notEqual(idA1, idB); // Distinct events never collide
+  assert.doesNotMatch(idA1, /_none$/);
+  assert.match(idA1, /^payment_failed_body_[0-9a-f]{24}$/);
+
+  // server.ts validates secret, checks rate limit salt, rate-limits BEFORE HMAC, and uses event ID helper
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+  const whStart = serverSource.indexOf("'/api/payments/razorpay/webhook'");
+  assert.ok(whStart > -1);
+  const whEnd = serverSource.indexOf('app.use(express.json(', whStart);
+  assert.ok(whEnd > whStart);
+  const whBlock = serverSource.slice(whStart, whEnd);
+
+  assert.match(whBlock, /isValidRazorpayWebhookSecret\(webhookSecret, DISALLOWED_SECRET_VALUES, process\.env\)/);
+  assert.match(whBlock, /status\(503\)/);
+  assert.match(whBlock, /if \(!RATE_LIMIT_SALT\)/);
+  assert.match(whBlock, /RATE_LIMIT_SALT_NOT_CONFIGURED/);
+  const rlIdx = whBlock.indexOf("scope: 'rzp_wh_min'");
+  const hmacIdx = whBlock.indexOf('verifyRazorpayWebhookSignature(');
+  assert.ok(rlIdx > -1 && hmacIdx > -1 && rlIdx < hmacIdx, 'Webhook rate limit must run before HMAC verification');
+  assert.match(whBlock, /deriveRazorpayWebhookEventId\(/);
+  assert.match(whBlock, /recordCapturedPaymentTx/);
+  assert.match(whBlock, /recordWebhookFailureTx/);
+  assert.match(whBlock, /recordWebhookRefundTx/);
+});
+
+test('Regression M-2: Razorpay verify rate-limits requests and all Razorpay fetch calls enforce timeouts with safe errors', () => {
+  assert.equal(DEFAULT_RAZORPAY_TIMEOUT_MS, 15_000);
+
+  const timeoutErr = new Error('The operation timed out.');
+  timeoutErr.name = 'TimeoutError';
+  const abortErr = new Error('The operation was aborted.');
+  abortErr.name = 'AbortError';
+  assert.equal(isFetchTimeoutError(timeoutErr), true);
+  assert.equal(isFetchTimeoutError(abortErr), true);
+  assert.equal(isFetchTimeoutError(new Error('network reset')), false);
+  assert.equal(isFetchTimeoutError('TimeoutError'), false);
+
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+
+  // create-order uses timeout, returns 504 on timeout, and avoids echoing upstream error description
+  const coStart = serverSource.indexOf("app.post('/api/payments/razorpay/create-order'");
+  const verifyStart = serverSource.indexOf("app.post('/api/payments/razorpay/verify'");
+  assert.ok(coStart > -1 && verifyStart > coStart);
+  const coBlock = serverSource.slice(coStart, verifyStart);
+  assert.match(coBlock, /signal:\s*AbortSignal\.timeout\(DEFAULT_RAZORPAY_TIMEOUT_MS\)/);
+  assert.match(coBlock, /if \(isFetchTimeoutError\(err\)\)[\s\S]{0,120}status\(504\)/);
+  assert.doesNotMatch(coBlock, /res\.status\(502\)\.json\(\{\s*error:\s*data\.error\?\.description/);
+
+  // verify applies distributed rate limit per user UID, timeouts on both upstream fetches, 504 handling, and captured-only credit
+  const verifyEnd = serverSource.indexOf("app.get('/api/public-teachers'", verifyStart);
+  assert.ok(verifyEnd > verifyStart);
+  const verifyBlock = serverSource.slice(verifyStart, verifyEnd);
+  const vRlIdx = verifyBlock.indexOf("scope: 'rzp_verify_min'");
+  const vHmacIdx = verifyBlock.indexOf('verifyRazorpayPaymentSignature(');
+  assert.ok(vRlIdx > -1 && vHmacIdx > -1 && vRlIdx < vHmacIdx, 'Verify rate limit must run before HMAC verification');
+  const timeoutMatches = verifyBlock.match(/AbortSignal\.timeout\(DEFAULT_RAZORPAY_TIMEOUT_MS\)/g) || [];
+  assert.equal(timeoutMatches.length, 2, 'Both Razorpay order and payment GET fetches must enforce timeout');
+  assert.match(verifyBlock, /if \(isFetchTimeoutError\(err\)\)[\s\S]{0,120}status\(504\)/);
+  assert.match(verifyBlock, /if \(paymentData\.status === 'authorized'\)/);
+  assert.match(verifyBlock, /recordPendingAuthorizedPaymentTx/);
+  assert.match(verifyBlock, /pendingCapture:\s*true/);
+  assert.match(verifyBlock, /if \(paymentData\.status !== 'captured'\)/);
+});
+
+test('Regression M-3: public /api/enquiries enforces 32 KB payload limit and strict Zod schema rejecting forged fields', () => {
+  const validEnquiry = {
+    enquiryCode: 'SGT-ENQ-2026-AB12',
+    fullName: 'Ravi Kumar',
+    parentName: 'Suresh Kumar',
+    email: 'parent@example.com',
+    phone: '9876543210',
+    educationLevel: 'school',
+    currentClass: 'Class 9',
+    subject: 'Mathematics',
+    preferredLanguage: 'both',
+    learningMode: 'group',
+    learningMethod: 'offline',
+    message: 'Interested in future updates.',
+    consentToContact: true,
+    emailConsent: true,
+    website: '',
+  };
+  assert.equal(publicEnquirySchema.safeParse(validEnquiry).success, true);
+
+  // emailConsent=true requires valid email
+  assert.equal(publicEnquirySchema.safeParse({ ...validEnquiry, email: '' }).success, false);
+  assert.equal(publicEnquirySchema.safeParse({ ...validEnquiry, email: '', emailConsent: false }).success, true);
+
+  // Unexpected/privileged fields rejected by .strict()
+  for (const extra of [
+    { status: 'resolved' },
+    { emailSuppressed: true },
+    { emailUnsubscribed: true },
+    { role: 'head' },
+    { createdAt: '2026-01-01T00:00:00Z' },
+    { submittedByUid: 'spoofed' },
+  ]) {
+    assert.equal(publicEnquirySchema.safeParse({ ...validEnquiry, ...extra }).success, false);
+  }
+
+  // Size limit guard catches >32 KB header or body
+  assert.equal(isPayloadWithinLimit(validEnquiry, '512'), true);
+  assert.equal(isPayloadWithinLimit(validEnquiry, '32769'), false);
+  assert.equal(isPayloadWithinLimit({ ...validEnquiry, message: 'x'.repeat(35_000) }, undefined), false);
+
+  // server.ts wires size check (413) and strict schema in /api/enquiries
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+  const enqStart = serverSource.indexOf("app.post('/api/enquiries'");
+  assert.ok(enqStart > -1);
+  const enqBlock = serverSource.slice(enqStart, enqStart + 1800);
+  assert.match(enqBlock, /isPayloadWithinLimit\(req\.body, req\.headers\['content-length'\]\)[\s\S]{0,120}status\(413\)/);
+  assert.match(enqBlock, /publicEnquirySchema\.safeParse\(req\.body\)/);
+});
+
+test('Regression L-1: README documents actual announcement retry route and blocked transitive lifecycle scripts', () => {
+  const readme = fs.readFileSync('README.md', 'utf8');
+  assert.match(readme, /\/api\/announcements\/:id\/retry`/);
+  assert.doesNotMatch(readme, /\/api\/announcements\/:id\/retry-failed/);
+  assert.match(readme, /protobufjs@7\.6\.6/);
+  assert.match(readme, /@firebase\/util@1\.15\.4/);
+  assert.match(readme, /intentionally \*\*not\*\* auto-trusted or executed by default/i);
+});
