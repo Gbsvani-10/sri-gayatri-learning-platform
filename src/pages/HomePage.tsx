@@ -17,9 +17,9 @@ const LEVELS = [
   {
     key: 'kindergarten',
     number: '01',
-    title: 'Kindergarten',
-    subtitle: 'LKG – UKG · Early Learning Foundations',
-    summary: 'Calm, age-appropriate guidance covering basic English, number recognition, shapes, colours, patterns, and early reading and writing readiness.',
+    title: 'Kindergarten (Proposed)',
+    subtitle: 'LKG – UKG · Proposed Future Category',
+    summary: 'Proposed early-learning category if the centre reopens, covering basic English, number recognition, shapes, colours, patterns, and early reading and writing readiness.',
     to: '/programs/kindergarten',
   },
   {
@@ -75,11 +75,11 @@ const FAQS = [
   },
   {
     q: 'Which subjects and languages were taught historically?',
-    a: 'Historically, all subjects were taught across Kindergarten through M.Tech. levels, using both English and Telugu according to each student’s comfort.',
+    a: 'Historically, Sri Gayatri Tuition Center provided tuition from school level through M.Tech., with teaching support in English and Telugu. The centre is currently not operating, and any future reopening remains undecided.',
   },
   {
     q: 'Do young children need their own login account or email?',
-    a: 'No. Students enrolled offline (such as Kindergarten, Primary, or School learners) do not need an email address or account. Parents can track attendance, marks, assignments, and fees through the Parent Portal if classes reopen.',
+    a: 'No. Students enrolled offline (such as school-level learners, or proposed early-learning categories if reopened) do not need an email address or account. Parents can track attendance, marks, assignments, and fees through the Parent Portal if classes reopen.',
   },
   {
     q: 'How are fees and batch schedules determined?',
@@ -120,7 +120,7 @@ export function HomePage() {
   usePageMeta({
     title: 'Sri Gayatri Tuition Center | Visweswarayapuram, Andhra Pradesh',
     description:
-      'Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh (approx. 1995–2012), founded by the owner’s father and mother. English and Telugu instruction from Kindergarten through M.Tech.',
+      'Historically, Sri Gayatri Tuition Center provided tuition from school level through M.Tech. in Visweswarayapuram, Andhra Pradesh (approx. 1995–2012), with teaching support in English and Telugu. Currently not operating; reopening undecided.',
     canonicalPath: '/',
   });
 
@@ -181,7 +181,7 @@ export function HomePage() {
               Individual attention for lasting conceptual mastery.
             </h1>
             <p className="mt-6 text-base text-slate-600 leading-relaxed max-w-xl">
-              Founded by my father and mother in Visweswarayapuram, Andhra Pradesh (approximately 1995–2012), Sri Gayatri Tuition Center taught all subjects from Kindergarten through M.Tech. in English and Telugu, specializing in personal attention and doubt clearing.
+              Historically, Sri Gayatri Tuition Center provided tuition from school level through M.Tech., with teaching support in English and Telugu (approximately 1995–2012 in Visweswarayapuram, Andhra Pradesh, founded by my father and mother). The centre is currently not operating, and any future reopening remains undecided.
             </p>
 
             {/* Dynamic 3-state Operational Notice */}
@@ -255,9 +255,9 @@ export function HomePage() {
           </div>
           <div>
             <p className="font-mono text-xs text-[#8A6A1E] mb-1.5">04</p>
-            <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">All Subjects, KG–M.Tech.</h2>
+            <h2 className="font-display text-lg font-semibold text-[#0B1F3A]">School to M.Tech.</h2>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
-              Historically supported both individual and group tuition across academic stages.
+              Historically supported both individual and group tuition from school level through M.Tech.
             </p>
           </div>
         </div>
@@ -290,8 +290,8 @@ export function HomePage() {
             </div>
             <div className="p-4 bg-[#F8FAFC] border border-slate-200 rounded-xl">
               <p className="font-mono text-xs text-[#8A6A1E] mb-1">Levels</p>
-              <p className="font-display text-lg font-semibold text-[#0B1F3A]">KG–M.Tech.</p>
-              <p className="text-xs text-slate-500 mt-0.5">All subjects taught</p>
+              <p className="font-display text-lg font-semibold text-[#0B1F3A]">School–M.Tech.</p>
+              <p className="text-xs text-slate-500 mt-0.5">Historical range</p>
             </div>
             <div className="p-4 bg-[#F8FAFC] border border-slate-200 rounded-xl">
               <p className="font-mono text-xs text-[#8A6A1E] mb-1">Languages</p>
@@ -317,7 +317,7 @@ export function HomePage() {
                 Six stages of academic guidance.
               </h2>
               <p className="mt-2 text-xs font-medium text-[#8A6A1E]">
-                Historically offered programs – Subject to reopening.
+                Historical school–M.Tech. range and proposed future categories (including Kindergarten) – subject to reopening.
               </p>
             </div>
             <Link
@@ -377,7 +377,7 @@ export function HomePage() {
               In-person individual attention &amp; bilingual clarity
             </h3>
             <ul className="space-y-2.5 text-sm text-slate-600 list-disc pl-5">
-              <li>All subjects covered from Kindergarten/School through M.Tech.</li>
+              <li>Provided tuition from school level through M.Tech.</li>
               <li>Both English and Telugu used naturally to explain core concepts.</li>
               <li>Both one-on-one individual tuition and small group learning available.</li>
               <li>Special focus on individual attention, homework guidance, and patient doubt clearing.</li>

@@ -29,7 +29,7 @@ export function CoursesPage() {
   usePageMeta({
     title: 'Course Catalog | Sri Gayatri Tuition Center',
     description:
-      'Historically offered academic tracks across kindergarten, primary, school, intermediate, undergraduate, and postgraduate studies at Sri Gayatri Tuition Center (Visweswarayapuram, Andhra Pradesh). Subject to reopening.',
+      'Historically, Sri Gayatri Tuition Center provided tuition from school level through M.Tech. in Visweswarayapuram, Andhra Pradesh, with teaching support in English and Telugu. Proposed future categories (including Kindergarten) are subject to reopening.',
     canonicalPath: '/courses',
   });
 
@@ -86,10 +86,10 @@ export function CoursesPage() {
             Academic programs built for depth and clarity.
           </h1>
           <p className="mt-4 text-sm sm:text-base text-slate-600 leading-relaxed">
-            Browse our structured tracks across kindergarten, primary, school, intermediate, undergraduate, and postgraduate studies.
+            Browse historical tracks (school level through M.Tech.) alongside proposed future categories such as Kindergarten.
           </p>
           <p className="mt-3 text-xs font-medium text-[#8A6A1E] bg-[#F8F0DC]/60 border border-[#C8A24A]/40 rounded-lg px-3.5 py-2 w-fit">
-            Historically offered. Subject to reopening and confirmation.
+            Currently not operating · Reopening undecided · All tracks subject to confirmation.
           </p>
         </div>
 

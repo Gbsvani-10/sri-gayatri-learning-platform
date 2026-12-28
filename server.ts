@@ -16,6 +16,7 @@ import {
   isAuthorizedAnnouncementAdmin,
   isOnlinePaymentAllowed,
   normalizeEnquiryDedupKey,
+  normalizeIntakeDedupKey,
   resolveRateLimitSalt,
   validateAuthoritativePayment,
   verifyRazorpayPaymentSignature,
@@ -31,12 +32,20 @@ import {
   getPaymentOrderRecord,
   PaymentLedgerError,
   probeDurableStore,
+  recordAdmissionApplicationWithDedup,
   recordCapturedPaymentTx,
   recordEnquiryWithDedup,
   recordPendingAuthorizedPaymentTx,
+  recordWaitingListWithDedup,
   recordWebhookFailureTx,
   recordWebhookRefundTx,
 } from './server/durableStore.ts';
+import {
+  buildPublicHealthResponse,
+  isPayloadWithinLimit,
+  publicAdmissionSchema,
+  publicWaitingListSchema,
+} from './server/intakeValidation.ts';
 import { logStructured } from './server/logger.ts';
 import {
   buildEnquiryAckEmailContent,
@@ -667,7 +676,7 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
       : 'Do not state or invent any seat counts or capacity numbers.';
 
   const statusGrounding = [
-    'Verified business facts: Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh (approx. 1995–2012), founded by the owner’s father and mother, teaching all subjects from Kindergarten through M.Tech. in English and Telugu with individual and group tuition.',
+    'Verified business facts: Historically, Sri Gayatri Tuition Center provided tuition in Visweswarayapuram, Andhra Pradesh (approx. 1995–2012), founded by the owner’s father and mother, from school level through M.Tech., with teaching support in English and Telugu and both individual and group tuition. Kindergarten (LKG–UKG) is only a proposed future category if the centre reopens.',
     `Live operational status: admissionStatus=${liveStatus.admissionStatus}, classesRunning=${liveStatus.classesRunning}. "${liveStatus.statusMessage}" ${seatsContext}`,
     'Strict truthfulness rules: Never promise or predict reopening dates. Never invent teacher names, qualifications, fees, schedules, batch timings, contact numbers, addresses, or available seats. Never confirm admission or collect/request payments. If the centre is closed, direct users to "Register Your Interest" (/enquiry).',
   ].join(' ');
@@ -675,7 +684,7 @@ app.post('/api/ai/chat', requireAuth, async (req: AuthenticatedRequest, res: Res
   const langRule =
     language === 'te'
       ? 'Respond primarily in clear, natural Telugu (with standard English mathematical/scientific terms in parentheses where helpful).'
-      : 'Respond in crisp, clear, encouraging English suitable for Indian kindergarten, primary, school, intermediate, undergraduate, and postgraduate learners.';
+      : 'Respond in crisp, clear, encouraging English suitable for school, intermediate, undergraduate, and postgraduate learners (and early learners if proposed programs reopen).';
 
   const roleInstruction =
     effectiveRole === 'teacher' || effectiveRole === 'head' || effectiveRole === 'admin'
@@ -919,6 +928,217 @@ app.post('/api/enquiries', async (req: Request, res: Response) => {
       reason: err instanceof Error ? err.message : 'unknown',
     });
     res.status(500).json({ error: 'Unable to submit enquiry right now. Please try again later.' });
+  }
+});
+
+// Public Admission Application endpoint (strict schema, durable rate limit, dedup & authoritative open check)
+app.post('/api/admissions', async (req: Request, res: Response) => {
+  if (!isPayloadWithinLimit(req.body, req.headers['content-length'])) {
+    res.status(413).json({ error: 'Submission payload is too large.' });
+    return;
+  }
+  if (!RATE_LIMIT_SALT) {
+    res.status(503).json({
+      error: 'Request protection service is not fully configured on the backend.',
+      code: 'RATE_LIMIT_SALT_NOT_CONFIGURED',
+    });
+    return;
+  }
+  const clientKey = hashClientKey(String(req.ip || req.headers['x-forwarded-for'] || 'anon'), RATE_LIMIT_SALT);
+  const allowed = await enforceDistributedRateLimit(
+    res,
+    [
+      { scope: 'adm_min', identifier: clientKey, windowMs: 60_000, maxRequests: 5 },
+      { scope: 'adm_hr', identifier: clientKey, windowMs: 60 * 60 * 1000, maxRequests: 15 },
+    ],
+    'Too many admission application attempts from this network. Please wait before submitting again.',
+  );
+  if (!allowed) return;
+
+  // Optional verified Firebase ID token so signed-in parents/students link their own UID safely
+  let verifiedUid: string | undefined;
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token) {
+      res.status(401).json({ error: 'Invalid authentication token.' });
+      return;
+    }
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      verifiedUid = decoded.uid;
+    } catch {
+      res.status(401).json({ error: 'Your session has expired. Please sign in again or submit without signing in.' });
+      return;
+    }
+  }
+
+  const parsed = publicAdmissionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please check your application details and try again.' });
+    return;
+  }
+
+  // Honeypot triggered: return synthetic success without persisting anything
+  if (parsed.data.website.trim().length > 0) {
+    res.status(200).json({
+      accepted: true,
+      applicationCode: parsed.data.applicationCode || `SGT-APP-${new Date().getFullYear()}-BOT`,
+    });
+    return;
+  }
+
+  const d = parsed.data;
+  const normalizedEmail = d.email ? normalizeEmail(d.email) : '';
+  const dedupKey = normalizeIntakeDedupKey('admission', {
+    studentName: d.studentName,
+    contactPhone: d.contactPhone,
+    educationLevel: d.educationLevel,
+    currentClass: d.currentClass,
+  });
+  const code = d.applicationCode || `SGT-APP-${new Date().getFullYear()}-${Date.now().toString(36).slice(-5).toUpperCase()}`;
+
+  try {
+    const result = await recordAdmissionApplicationWithDedup(adminApp, {
+      dedupKey,
+      cooldownMs: 10 * 60 * 1000,
+      submittedByUid: verifiedUid,
+      applicationDoc: {
+        applicationCode: code,
+        studentName: d.studentName,
+        parentName: d.parentName,
+        contactPhone: d.contactPhone,
+        ...(normalizedEmail ? { email: normalizedEmail } : {}),
+        educationLevel: d.educationLevel,
+        currentClass: d.currentClass,
+        subjectsInterested: d.subjectsInterested,
+        preferredLanguage: d.preferredLanguage,
+        learningMode: d.learningMode,
+        learningMethod: d.learningMethod,
+        ...(d.message ? { message: d.message } : {}),
+      },
+    });
+    if (result.admissionsClosed) {
+      res.status(403).json({
+        error: 'Formal admissions are currently closed. You may register your interest instead.',
+      });
+      return;
+    }
+    if (result.duplicate) {
+      res.status(429).json({
+        error: 'A similar admission application was already received recently. Please wait before submitting again.',
+      });
+      return;
+    }
+    res.status(201).json({ accepted: true, id: result.id, applicationCode: code });
+  } catch (err) {
+    if (err instanceof DurableStoreUnavailableError) {
+      res.status(503).json({
+        error: 'Server-side admission protection is temporarily unavailable. Your application was not saved — please try again shortly.',
+        code: 'DURABLE_STORE_UNAVAILABLE',
+      });
+      return;
+    }
+    logStructured('error', 'admission_create_error', {
+      reason: err instanceof Error ? err.message : 'unknown',
+    });
+    res.status(500).json({ error: 'Unable to submit admission application right now. Please try again later.' });
+  }
+});
+
+// Public Waiting-List endpoint (strict schema, durable rate limit, dedup & authoritative enabled check)
+app.post('/api/waiting-list', async (req: Request, res: Response) => {
+  if (!isPayloadWithinLimit(req.body, req.headers['content-length'])) {
+    res.status(413).json({ error: 'Submission payload is too large.' });
+    return;
+  }
+  if (!RATE_LIMIT_SALT) {
+    res.status(503).json({
+      error: 'Request protection service is not fully configured on the backend.',
+      code: 'RATE_LIMIT_SALT_NOT_CONFIGURED',
+    });
+    return;
+  }
+  const clientKey = hashClientKey(String(req.ip || req.headers['x-forwarded-for'] || 'anon'), RATE_LIMIT_SALT);
+  const allowed = await enforceDistributedRateLimit(
+    res,
+    [
+      { scope: 'wl_min', identifier: clientKey, windowMs: 60_000, maxRequests: 5 },
+      { scope: 'wl_hr', identifier: clientKey, windowMs: 60 * 60 * 1000, maxRequests: 15 },
+    ],
+    'Too many waiting-list requests from this network. Please wait before submitting again.',
+  );
+  if (!allowed) return;
+
+  const parsed = publicWaitingListSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please check your waiting-list details and try again.' });
+    return;
+  }
+
+  // Honeypot triggered: return synthetic success without persisting anything
+  if (parsed.data.website.trim().length > 0) {
+    res.status(200).json({
+      accepted: true,
+      waitlistCode: parsed.data.waitlistCode || `SGT-WL-${new Date().getFullYear()}-BOT`,
+    });
+    return;
+  }
+
+  const d = parsed.data;
+  const normalizedEmail = d.email ? normalizeEmail(d.email) : '';
+  const dedupKey = normalizeIntakeDedupKey('waiting_list', {
+    studentName: d.studentName,
+    contactPhone: d.contactPhone,
+    educationLevel: d.educationLevel,
+    currentClass: d.currentClass,
+  });
+  const code = d.waitlistCode || `SGT-WL-${new Date().getFullYear()}-${Date.now().toString(36).slice(-5).toUpperCase()}`;
+
+  try {
+    const result = await recordWaitingListWithDedup(adminApp, {
+      dedupKey,
+      cooldownMs: 10 * 60 * 1000,
+      entryDoc: {
+        waitlistCode: code,
+        studentName: d.studentName,
+        parentName: d.parentName,
+        contactPhone: d.contactPhone,
+        ...(normalizedEmail ? { email: normalizedEmail } : {}),
+        educationLevel: d.educationLevel,
+        ...(d.currentClass ? { currentClass: d.currentClass } : {}),
+        ...(d.subjectsInterested ? { subjectsInterested: d.subjectsInterested } : {}),
+        preferredLanguage: d.preferredLanguage,
+        learningMode: d.learningMode,
+        learningMethod: d.learningMethod,
+        ...(d.message ? { message: d.message } : {}),
+      },
+    });
+    if (result.waitlistDisabled) {
+      res.status(403).json({
+        error: 'The waiting list is currently closed.',
+      });
+      return;
+    }
+    if (result.duplicate) {
+      res.status(429).json({
+        error: 'A similar waiting-list request was already received recently. Please wait before submitting again.',
+      });
+      return;
+    }
+    res.status(201).json({ accepted: true, id: result.id, waitlistCode: code });
+  } catch (err) {
+    if (err instanceof DurableStoreUnavailableError) {
+      res.status(503).json({
+        error: 'Server-side waiting-list protection is temporarily unavailable. Your request was not saved — please try again shortly.',
+        code: 'DURABLE_STORE_UNAVAILABLE',
+      });
+      return;
+    }
+    logStructured('error', 'waiting_list_create_error', {
+      reason: err instanceof Error ? err.message : 'unknown',
+    });
+    res.status(500).json({ error: 'Unable to submit waiting-list request right now. Please try again later.' });
   }
 });
 
@@ -2006,47 +2226,52 @@ app.get('/api/public-teachers', async (_req: Request, res: Response) => {
   }
 });
 
-app.get('/api/health', async (_req, res) => {
-  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
-  const razorpayKeysConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
-  const razorpayWebhookConfigured = Boolean(process.env.RAZORPAY_WEBHOOK_SECRET);
-  const emailCfg = getEmailConfigStatus(process.env, DISALLOWED_SECRET_VALUES);
-  const storeStatus = await probeDurableStore(adminApp);
-  const configWarnings: string[] = [];
-  if (!geminiConfigured) configWarnings.push('GEMINI_API_KEY missing');
-  if (!razorpayKeysConfigured) configWarnings.push('Razorpay API keys missing');
-  if (!razorpayWebhookConfigured) configWarnings.push('RAZORPAY_WEBHOOK_SECRET missing');
-  if (!emailCfg.configured) {
-    configWarnings.push(
-      'Transactional email provider not fully configured (requires EMAIL_API_KEY, EMAIL_FROM_EMAIL, and EMAIL_WEBHOOK_SECRET)',
-    );
-  }
-  if (!emailCfg.unsubscribeConfigured) configWarnings.push('UNSUBSCRIBE_TOKEN_SECRET missing or invalid');
-  if (!emailCfg.suppressionSaltConfigured) configWarnings.push('EMAIL_SUPPRESSION_SALT missing or invalid');
-  if (!RATE_LIMIT_SALT) configWarnings.push('RATE_LIMIT_SALT missing or invalid');
-  if (!storeStatus.available) {
-    configWarnings.push(
-      'Firestore Admin durable store unavailable (online payments, distributed rate limiting, enquiry dedup, and bulk announcements fail closed)',
-    );
-  }
-
-  res.json({
-    status: 'ok',
-    geminiConfigured,
-    razorpayConfigured: razorpayKeysConfigured && razorpayWebhookConfigured && storeStatus.available,
-    razorpayKeysConfigured,
-    razorpayWebhookConfigured,
-    emailConfigured: emailCfg.configured,
-    emailWebhookConfigured: emailCfg.webhookConfigured,
-    unsubscribeSecretConfigured: emailCfg.unsubscribeConfigured,
-    suppressionSaltConfigured: emailCfg.suppressionSaltConfigured,
-    rateLimitSaltConfigured: Boolean(RATE_LIMIT_SALT),
-    durablePaymentStoreConfigured: storeStatus.configured,
-    durablePaymentStoreAvailable: storeStatus.available,
-    distributedRateLimiterAvailable: storeStatus.available,
-    configWarnings,
-  });
+// Minimal public liveness endpoint for hosting health checks (no secrets, env names, or config diagnostics)
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).json(buildPublicHealthResponse());
 });
+
+// Authenticated Head/Admin-only configuration diagnostics (never exposes secret values, prefixes, or hashes)
+app.get(
+  '/api/admin/diagnostics',
+  requireAuth,
+  requireHeadOrAdmin,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.user!;
+    const allowed = await enforceDistributedRateLimit(
+      res,
+      [{ scope: 'adm_diag_min', identifier: user.uid, windowMs: 60_000, maxRequests: 30 }],
+      'Too many diagnostic requests. Please wait a moment.',
+    );
+    if (!allowed) return;
+
+    res.setHeader('Cache-Control', 'no-store');
+    const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
+    const razorpayKeysConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+    const razorpayWebhookConfigured = Boolean(process.env.RAZORPAY_WEBHOOK_SECRET);
+    const emailCfg = getEmailConfigStatus(process.env, DISALLOWED_SECRET_VALUES);
+    const storeStatus = await probeDurableStore(adminApp);
+
+    res.status(200).json({
+      status: 'ok',
+      geminiConfigured,
+      razorpayConfigured: razorpayKeysConfigured && razorpayWebhookConfigured && storeStatus.available,
+      razorpayKeysConfigured,
+      razorpayWebhookConfigured,
+      emailConfigured: emailCfg.configured,
+      emailWebhookConfigured: emailCfg.webhookConfigured,
+      unsubscribeSecretConfigured: emailCfg.unsubscribeConfigured,
+      suppressionSaltConfigured: emailCfg.suppressionSaltConfigured,
+      rateLimitSaltConfigured: Boolean(RATE_LIMIT_SALT),
+      durablePaymentStoreConfigured: storeStatus.configured,
+      durablePaymentStoreAvailable: storeStatus.available,
+      distributedRateLimiterAvailable: storeStatus.available,
+      onlinePaymentAdminTestMode: process.env.ALLOW_ADMIN_PAYMENT_TEST === 'true',
+      checkedAt: new Date().toISOString(),
+    });
+  },
+);
 
 // Safe global error handler (never leaks stack traces or secrets)
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {

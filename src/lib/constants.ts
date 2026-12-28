@@ -156,11 +156,11 @@ export const CATALOG_FALLBACK_COURSES: Array<{
   {
     id: 'kg-foundations',
     code: 'SG-KG-01',
-    title: 'Kindergarten Education (LKG–UKG)',
+    title: 'Kindergarten Education (LKG–UKG · Proposed)',
     level: 'kindergarten',
     teachingMode: 'both',
     summary:
-      'Early learning foundations supporting LKG and UKG learners through basic English and language development, number recognition, shapes, colours, patterns, activities, and foundational reading and writing readiness with individual attention.',
+      'Proposed future early-learning category (subject to reopening, not part of the verified historical school-to-M.Tech. record) covering basic English, number recognition, shapes, colours, patterns, and reading and writing readiness.',
     subjects: [
       'Early Learning Foundations',
       'Basic English & Language',

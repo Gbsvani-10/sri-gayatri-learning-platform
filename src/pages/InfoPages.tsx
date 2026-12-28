@@ -25,7 +25,7 @@ export function AboutPage() {
               Built on patient teaching and genuine academic care.
             </h1>
             <p className="mt-5 text-base text-slate-600 leading-relaxed">
-              Sri Gayatri Tuition Center historically operated in Visweswarayapuram, Andhra Pradesh (approximately 1995–2012) and was founded by my father and mother. Across Kindergarten/School through M.Tech., all subjects were taught in both English and Telugu, offering individual and group tuition with a special emphasis on individual attention and doubt clearing.
+              Historically, Sri Gayatri Tuition Center provided tuition from school level through M.Tech., with teaching support in English and Telugu. Founded by my father and mother in Visweswarayapuram, Andhra Pradesh (approximately 1995–2012), it offered both individual and group tuition with special emphasis on personal attention and doubt clearing.
             </p>
             <p className="mt-4 text-base text-slate-600 leading-relaxed">
               The centre is currently closed, admissions and classes are not active, and reopening has not yet been decided. This website honours that family heritage and preserves a structured platform should classes resume in the future.
@@ -49,7 +49,7 @@ export function AboutPage() {
             <h2 className="font-display text-2xl font-semibold text-[#0B1F3A]">What Sri Gayatri Tuition Center practised</h2>
             <ul className="space-y-2 text-sm text-slate-600 list-disc pl-5">
               <li>Located in Visweswarayapuram, Andhra Pradesh, founded by the owner’s father and mother.</li>
-              <li>Taught all subjects from Kindergarten/School level through M.Tech.</li>
+              <li>Provided tuition from school level through M.Tech.</li>
               <li>Instruction delivered in both English and Telugu.</li>
               <li>Offered both individual (1:1) and group tuition with emphasis on individual attention and doubt clearing.</li>
             </ul>
@@ -302,14 +302,14 @@ export type TopicRouteSlug =
 
 const TOPIC_ROUTE_CONFIGS: Record<TopicRouteSlug, TopicPageProps> = {
   kindergarten: {
-    kicker: 'Kindergarten Education',
+    kicker: 'Kindergarten Education · Proposed Future Category',
     courseCode: 'SG-KG-01',
-    title: 'Gentle early learning foundations for LKG and UKG.',
+    title: 'Proposed early learning foundations for LKG and UKG.',
     description:
-      'Historically offered early childhood guidance focused on curiosity, basic English and language development, number recognition, shapes, colours, patterns, and reading and writing readiness in a calm, supportive setting.',
+      'Proposed future programme category (not part of the verified historical school-to-M.Tech. record, subject to official reopening). Focused on basic English and language development, number recognition, shapes, colours, patterns, and reading and writing readiness.',
     asset: RESPONSIVE_MEDIA.individualMentorship,
     imageAlt: 'Calm individual early learning guidance session',
-    gradeInfo: 'LKG and UKG (age eligibility not specified; discussed upon enquiry if operations resume)',
+    gradeInfo: 'LKG and UKG (proposed future offering; subject to reopening)',
     canonicalPath: '/programs/kindergarten',
     subjects: [
       'Early learning foundations',

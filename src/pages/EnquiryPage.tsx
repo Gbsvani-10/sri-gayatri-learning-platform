@@ -1,10 +1,8 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { CheckCircle2, Info } from 'lucide-react';
 import { z } from 'zod';
 import { PublicLayout } from '../components/PublicLayout';
-import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import {
   computeAvailableSeats,
@@ -93,7 +91,7 @@ const formSchema = z
   });
 
 export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
-  const { settings, user } = useAuth();
+  const { settings, user, getIdToken } = useAuth();
   const admissionStatus = resolveAdmissionStatus(settings);
   const badgeMeta = getAdmissionBadgeMeta(admissionStatus, Boolean(settings.waitingListEnabled));
   const availableSeats =
@@ -196,6 +194,7 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
       return;
     }
 
+    // Client-side cooldown is a UX convenience only; authoritative rate limiting and dedup run server-side.
     const fingerprint = computeSubmissionFingerprint(
       mode,
       parsed.data.studentName,
@@ -212,49 +211,91 @@ export function EnquiryPage({ mode = 'interest' }: { mode?: IntakeFormMode }) {
       const data = parsed.data;
       if (mode === 'application') {
         const code = generateReferenceCode('APP');
-        await addDoc(collection(db, 'admissionApplications'), {
-          applicationCode: code,
-          studentName: data.studentName,
-          parentName: data.parentName,
-          contactPhone: data.contactPhone,
-          ...(data.email ? { email: data.email } : {}),
-          educationLevel: data.educationLevel,
-          currentClass: data.currentClass,
-          subjectsInterested: data.subjectsInterested,
-          preferredLanguage: data.preferredLanguage,
-          learningMode: data.learningMode,
-          learningMethod: data.learningMethod,
-          consentToContact: true,
-          ...(data.message ? { message: data.message } : {}),
-          ...(user?.uid ? { submittedByUid: user.uid } : {}),
-          status: 'pending',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (user) {
+          const token = await getIdToken().catch(() => null);
+          if (token) headers.Authorization = `Bearer ${token}`;
+        }
+        const apiResp = await fetch('/api/admissions', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            applicationCode: code,
+            studentName: data.studentName,
+            parentName: data.parentName,
+            contactPhone: data.contactPhone,
+            email: data.email || '',
+            educationLevel: data.educationLevel,
+            currentClass: data.currentClass,
+            subjectsInterested: data.subjectsInterested,
+            preferredLanguage: data.preferredLanguage,
+            learningMode: data.learningMode,
+            learningMethod: data.learningMethod,
+            message: data.message || '',
+            consentToContact: true,
+            website: form.website,
+          }),
         });
-        recordSubmission(fingerprint);
-        setReferenceCode(code);
+        if (apiResp.ok) {
+          const apiData = (await apiResp.json()) as { applicationCode?: string };
+          recordSubmission(fingerprint);
+          setReferenceCode(apiData.applicationCode || code);
+        } else if (apiResp.status === 429 || apiResp.status === 400 || apiResp.status === 401 || apiResp.status === 403 || apiResp.status === 413) {
+          const apiErr = (await apiResp.json().catch(() => ({}))) as { error?: string };
+          setError(apiErr.error || 'Unable to accept this admission application right now. Please check your details or try again later.');
+          return;
+        } else if (apiResp.status === 503) {
+          const apiErr = (await apiResp.json().catch(() => ({}))) as { error?: string };
+          setError(
+            apiErr.error ||
+              'Our admission protection service is temporarily unavailable. Your application was not saved — please try again shortly.',
+          );
+          return;
+        } else {
+          setError('Unable to submit your admission application right now. Please wait a moment and retry.');
+          return;
+        }
       } else if (mode === 'waitlist') {
         const code = generateReferenceCode('WL');
-        await addDoc(collection(db, 'waitingList'), {
-          waitlistCode: code,
-          studentName: data.studentName,
-          parentName: data.parentName,
-          contactPhone: data.contactPhone,
-          ...(data.email ? { email: data.email } : {}),
-          educationLevel: data.educationLevel,
-          ...(data.currentClass ? { currentClass: data.currentClass } : {}),
-          subjectsInterested: data.subjectsInterested,
-          preferredLanguage: data.preferredLanguage,
-          learningMode: data.learningMode,
-          learningMethod: data.learningMethod,
-          consentToContact: true,
-          ...(data.message ? { message: data.message } : {}),
-          status: 'waiting',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        const apiResp = await fetch('/api/waiting-list', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            waitlistCode: code,
+            studentName: data.studentName,
+            parentName: data.parentName,
+            contactPhone: data.contactPhone,
+            email: data.email || '',
+            educationLevel: data.educationLevel,
+            currentClass: data.currentClass || '',
+            subjectsInterested: data.subjectsInterested,
+            preferredLanguage: data.preferredLanguage,
+            learningMode: data.learningMode,
+            learningMethod: data.learningMethod,
+            message: data.message || '',
+            consentToContact: true,
+            website: form.website,
+          }),
         });
-        recordSubmission(fingerprint);
-        setReferenceCode(code);
+        if (apiResp.ok) {
+          const apiData = (await apiResp.json()) as { waitlistCode?: string };
+          recordSubmission(fingerprint);
+          setReferenceCode(apiData.waitlistCode || code);
+        } else if (apiResp.status === 429 || apiResp.status === 400 || apiResp.status === 403 || apiResp.status === 413) {
+          const apiErr = (await apiResp.json().catch(() => ({}))) as { error?: string };
+          setError(apiErr.error || 'Unable to accept this waiting-list request right now. Please check your details or try again later.');
+          return;
+        } else if (apiResp.status === 503) {
+          const apiErr = (await apiResp.json().catch(() => ({}))) as { error?: string };
+          setError(
+            apiErr.error ||
+              'Our waiting-list protection service is temporarily unavailable. Your request was not saved — please try again shortly.',
+          );
+          return;
+        } else {
+          setError('Unable to submit your waiting-list request right now. Please wait a moment and retry.');
+          return;
+        }
       } else {
         const code = generateReferenceCode('ENQ');
         const apiResp = await fetch('/api/enquiries', {

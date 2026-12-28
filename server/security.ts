@@ -278,6 +278,23 @@ export function normalizeEnquiryDedupKey(input: {
   return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 32);
 }
 
+export function normalizeIntakeDedupKey(
+  kind: 'admission' | 'waiting_list',
+  input: {
+    studentName: string;
+    contactPhone: string;
+    educationLevel: string;
+    currentClass?: string;
+  },
+): string {
+  const normText = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+  const digits = input.contactPhone.replace(/\D/g, '');
+  const prefix = kind === 'admission' ? 'adm' : 'wl';
+  const payload = `${prefix}|${normText(input.studentName)}|${digits}|${normText(input.educationLevel)}|${normText(input.currentClass || '')}`;
+  const hash = crypto.createHash('sha256').update(payload).digest('hex').slice(0, 32);
+  return `${prefix}_${hash}`;
+}
+
 export function hashClientKey(raw: string, salt: string = ''): string {
   const input = salt ? `${salt}:${raw || 'unknown'}` : raw || 'unknown';
   return crypto.createHash('sha256').update(input).digest('hex').slice(0, 24);

@@ -8,6 +8,7 @@ import {
   isPaymentTransitionAllowed,
   validatePaymentOwnership,
 } from './security.ts';
+import { isAdmissionStatusOpen, isWaitingListOpen } from './intakeValidation.ts';
 
 export interface StoredPaymentOrder {
   orderId: string;
@@ -600,5 +601,101 @@ export async function recordEnquiryWithDedup(
     });
     logStructured('info', 'enquiry_recorded_server', { enquiryId: enquiryRef.id });
     return { duplicate: false, id: enquiryRef.id };
+  });
+}
+
+export async function recordAdmissionApplicationWithDedup(
+  adminApp: App,
+  params: {
+    dedupKey: string;
+    cooldownMs: number;
+    applicationDoc: Record<string, unknown>;
+    submittedByUid?: string;
+  },
+): Promise<{ duplicate: boolean; admissionsClosed?: boolean; id?: string }> {
+  const db = requireDb(adminApp);
+  const settingsRef = db.doc('settings/public');
+  const dedupRef = db.doc(`enquiryDedup/${params.dedupKey}`);
+  const appRef = db.collection('admissionApplications').doc();
+
+  return db.runTransaction(async (tx) => {
+    const [settingsSnap, dedupSnap] = await Promise.all([
+      tx.get(settingsRef),
+      tx.get(dedupRef),
+    ]);
+    const settingsData = settingsSnap.exists
+      ? (settingsSnap.data() as Record<string, unknown>)
+      : null;
+    if (!isAdmissionStatusOpen(settingsData)) {
+      return { duplicate: false, admissionsClosed: true };
+    }
+    if (dedupSnap.exists) {
+      const lastTs = (dedupSnap.data() as { createdAt?: Timestamp }).createdAt?.toMillis?.() ?? 0;
+      if (lastTs > 0 && Date.now() - lastTs < params.cooldownMs) {
+        return { duplicate: true };
+      }
+    }
+    const now = FieldValue.serverTimestamp();
+    tx.set(dedupRef, {
+      createdAt: now,
+      expiresAt: Timestamp.fromMillis(Date.now() + params.cooldownMs * 2),
+    });
+    tx.set(appRef, {
+      ...params.applicationDoc,
+      consentToContact: true,
+      status: 'pending',
+      ...(params.submittedByUid ? { submittedByUid: params.submittedByUid } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+    logStructured('info', 'admission_application_recorded_server', { applicationId: appRef.id });
+    return { duplicate: false, id: appRef.id };
+  });
+}
+
+export async function recordWaitingListWithDedup(
+  adminApp: App,
+  params: {
+    dedupKey: string;
+    cooldownMs: number;
+    entryDoc: Record<string, unknown>;
+  },
+): Promise<{ duplicate: boolean; waitlistDisabled?: boolean; id?: string }> {
+  const db = requireDb(adminApp);
+  const settingsRef = db.doc('settings/public');
+  const dedupRef = db.doc(`enquiryDedup/${params.dedupKey}`);
+  const wlRef = db.collection('waitingList').doc();
+
+  return db.runTransaction(async (tx) => {
+    const [settingsSnap, dedupSnap] = await Promise.all([
+      tx.get(settingsRef),
+      tx.get(dedupRef),
+    ]);
+    const settingsData = settingsSnap.exists
+      ? (settingsSnap.data() as Record<string, unknown>)
+      : null;
+    if (!isWaitingListOpen(settingsData)) {
+      return { duplicate: false, waitlistDisabled: true };
+    }
+    if (dedupSnap.exists) {
+      const lastTs = (dedupSnap.data() as { createdAt?: Timestamp }).createdAt?.toMillis?.() ?? 0;
+      if (lastTs > 0 && Date.now() - lastTs < params.cooldownMs) {
+        return { duplicate: true };
+      }
+    }
+    const now = FieldValue.serverTimestamp();
+    tx.set(dedupRef, {
+      createdAt: now,
+      expiresAt: Timestamp.fromMillis(Date.now() + params.cooldownMs * 2),
+    });
+    tx.set(wlRef, {
+      ...params.entryDoc,
+      consentToContact: true,
+      status: 'waiting',
+      createdAt: now,
+      updatedAt: now,
+    });
+    logStructured('info', 'waiting_list_recorded_server', { entryId: wlRef.id });
+    return { duplicate: false, id: wlRef.id };
   });
 }

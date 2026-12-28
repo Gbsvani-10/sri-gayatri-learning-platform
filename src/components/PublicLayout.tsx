@@ -124,7 +124,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
               <p className="text-sm text-slate-300 leading-relaxed">
-                Dedicated individual and small-group academic mentorship across kindergarten, primary, school, intermediate, undergraduate, and postgraduate studies.
+                Historically provided tuition from school level through M.Tech., with teaching support in English and Telugu. Currently not operating; reopening undecided.
               </p>
               <p className="text-xs text-[#C8A24A]">
                 {admissionMeta.label}
@@ -136,7 +136,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             <div>
               <h3 className="font-display text-sm font-semibold text-white mb-4">Education Levels</h3>
               <ul className="space-y-2.5 text-sm text-slate-300">
-                <li><Link to="/programs/kindergarten" className="hover:text-white transition-colors">Kindergarten (LKG–UKG)</Link></li>
+                <li><Link to="/programs/kindergarten" className="hover:text-white transition-colors">Kindergarten (Proposed)</Link></li>
                 <li><Link to="/programs/primary" className="hover:text-white transition-colors">Primary Education (Classes 1–5)</Link></li>
                 <li><Link to="/programs/school" className="hover:text-white transition-colors">School Education (Classes 6–10)</Link></li>
                 <li><Link to="/programs/intermediate" className="hover:text-white transition-colors">Intermediate Education</Link></li>

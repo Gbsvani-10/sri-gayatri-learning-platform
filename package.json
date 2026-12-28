@@ -8,7 +8,7 @@
     "build": "cross-env NODE_ENV=production vite build",
     "start": "node server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "node -e \"const fs=require('fs');['dist','server.js'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}))\"",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "npm run test:security && npm run test:announcements",

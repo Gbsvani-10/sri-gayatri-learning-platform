@@ -1059,8 +1059,9 @@ test('server-only collections deny client writes and restrict reads', async () =
   }
 });
 
-test('admission applications: gated by open status and enforce approved -> enrolled transition', async () => {
+test('admission applications & waiting list: direct non-admin creates denied; admin open/transition gates enforced', async () => {
   const anon = ctxAnon().firestore();
+  const stuA = ctxStudentA().firestore();
   const head = ctxHead().firestore();
 
   const appDoc = {
@@ -1080,14 +1081,31 @@ test('admission applications: gated by open status and enforce approved -> enrol
     updatedAt: serverTimestamp(),
   };
 
-  // Denied when closed
+  const waitlistDoc = {
+    waitlistCode: 'SGT-WL-2026-1',
+    studentName: 'Waitlist One',
+    parentName: 'Parent One',
+    contactPhone: '9876543210',
+    educationLevel: 'school',
+    preferredLanguage: 'both',
+    learningMode: 'group',
+    learningMethod: 'offline',
+    consentToContact: true,
+    status: 'waiting',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  // Denied when closed (even for head/admin)
   await assertFails(setDoc(doc(anon, 'admissionApplications', 'app_1'), appDoc));
+  await assertFails(setDoc(doc(head, 'admissionApplications', 'app_1'), appDoc));
 
   // Open admissions requires request.time updatedAt
   await assertFails(
     updateDoc(doc(head, 'settings', 'public'), {
       admissionStatus: 'open',
       admissionsOpen: true,
+      waitingListEnabled: true,
       updatedAt: Timestamp.fromMillis(1700000000000),
     }),
   );
@@ -1095,10 +1113,21 @@ test('admission applications: gated by open status and enforce approved -> enrol
     updateDoc(doc(head, 'settings', 'public'), {
       admissionStatus: 'open',
       admissionsOpen: true,
+      waitingListEnabled: true,
       updatedAt: serverTimestamp(),
     }),
   );
-  await assertSucceeds(setDoc(doc(anon, 'admissionApplications', 'app_1'), appDoc));
+
+  // Direct browser writes from non-admins MUST fail even when open/enabled
+  // (public submissions must go through POST /api/admissions and POST /api/waiting-list)
+  await assertFails(setDoc(doc(anon, 'admissionApplications', 'app_1'), appDoc));
+  await assertFails(setDoc(doc(stuA, 'admissionApplications', 'app_1'), appDoc));
+  await assertFails(setDoc(doc(anon, 'waitingList', 'wl_1'), waitlistDoc));
+  await assertFails(setDoc(doc(stuA, 'waitingList', 'wl_1'), waitlistDoc));
+
+  // Admin creates still work when open/enabled
+  await assertSucceeds(setDoc(doc(head, 'admissionApplications', 'app_1'), appDoc));
+  await assertSucceeds(setDoc(doc(head, 'waitingList', 'wl_1'), waitlistDoc));
 
   // Cannot skip directly from pending -> enrolled
   await assertFails(updateDoc(doc(head, 'admissionApplications', 'app_1'), { status: 'enrolled', updatedAt: serverTimestamp() }));

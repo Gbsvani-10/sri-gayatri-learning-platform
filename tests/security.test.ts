@@ -12,6 +12,7 @@ import {
   isOnlinePaymentAllowed,
   isPaymentTransitionAllowed,
   normalizeEnquiryDedupKey,
+  normalizeIntakeDedupKey,
   resolveRateLimitSalt,
   safeTimingEqualHex,
   SlidingWindowRateLimiter,
@@ -20,6 +21,14 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
 } from '../server/security.ts';
+import {
+  buildPublicHealthResponse,
+  isAdmissionStatusOpen,
+  isPayloadWithinLimit,
+  isWaitingListOpen,
+  publicAdmissionSchema,
+  publicWaitingListSchema,
+} from '../server/intakeValidation.ts';
 import { sanitizeLogMeta, scrubSensitiveText } from '../server/logger.ts';
 import {
   DEFAULT_CENTRE_SETTINGS,
@@ -368,8 +377,8 @@ test('firestore.rules enforces admission gates, new collections, and public teac
   assert.match(rules, /function isAdmissionOpen\(\)/);
   assert.match(rules, /function isWaitingListEnabled\(\)/);
   assert.match(rules, /match \/enquiries\/\{enquiryId\}[\s\S]*?allow create: if isValidId\(enquiryId\) &&[\s\S]*?isAdmin\(\)/);
-  assert.match(rules, /allow create: if[\s\S]*?isAdmissionOpen\(\)/);
-  assert.match(rules, /allow create: if[\s\S]*?isWaitingListEnabled\(\)/);
+  assert.match(rules, /match \/admissionApplications\/\{applicationId\}[\s\S]*?allow create: if isValidId\(applicationId\) &&[\s\S]*?isAdmin\(\) &&[\s\S]*?isAdmissionOpen\(\)/);
+  assert.match(rules, /match \/waitingList\/\{entryId\}[\s\S]*?allow create: if isValidId\(entryId\) &&[\s\S]*?isAdmin\(\) &&[\s\S]*?isWaitingListEnabled\(\)/);
 
   // Extract isValidPublicTeacherProfile block and verify email/phone are not permitted fields
   const fnStart = rules.indexOf('function isValidPublicTeacherProfile');
@@ -689,6 +698,163 @@ test('Regression PL-6: isOnlinePaymentAllowed fails closed when disabled unless 
 
   const envExample = fs.readFileSync('.env.example', 'utf8');
   assert.match(envExample, /ALLOW_ADMIN_PAYMENT_TEST=false/);
+});
+
+test('Issue 1: public admission & waiting-list APIs enforce strict schemas, dedup, closed gates, and remove direct browser writes', () => {
+  // Valid admission payload accepted
+  const validAdm = publicAdmissionSchema.safeParse({
+    studentName: 'Test Student',
+    parentName: 'Test Parent',
+    contactPhone: '9876543210',
+    email: 'parent@example.com',
+    educationLevel: 'school',
+    currentClass: 'Class 9',
+    subjectsInterested: 'Mathematics',
+    preferredLanguage: 'both',
+    learningMode: 'group',
+    learningMethod: 'offline',
+    message: 'Checking availability',
+    consentToContact: true,
+    website: '',
+  });
+  assert.equal(validAdm.success, true);
+
+  // Forged privileged fields MUST be rejected (.strict())
+  const baseAdm = {
+    studentName: 'Test Student',
+    parentName: 'Test Parent',
+    contactPhone: '9876543210',
+    educationLevel: 'school',
+    currentClass: 'Class 9',
+    subjectsInterested: 'Mathematics',
+    consentToContact: true,
+  };
+  for (const extra of [
+    { status: 'approved' },
+    { status: 'enrolled' },
+    { reviewNotes: 'self-approved' },
+    { assignedBatchId: 'batch_1' },
+    { assignedTeacherId: 'tch_1' },
+    { linkedStudentRecordId: 'stu_1' },
+    { submittedByUid: 'spoofed_uid' },
+    { paymentStatus: 'verified' },
+    { createdAt: '2026-01-01T00:00:00Z' },
+  ]) {
+    assert.equal(publicAdmissionSchema.safeParse({ ...baseAdm, ...extra }).success, false);
+  }
+
+  // Waiting-list strict schema rejects forged status / privileged fields and requires consent
+  const validWl = publicWaitingListSchema.safeParse({
+    studentName: 'Test Student',
+    parentName: 'Test Parent',
+    contactPhone: '9876543210',
+    educationLevel: 'school',
+    consentToContact: true,
+  });
+  assert.equal(validWl.success, true);
+  assert.equal(
+    publicWaitingListSchema.safeParse({
+      studentName: 'Test Student',
+      parentName: 'Test Parent',
+      contactPhone: '9876543210',
+      educationLevel: 'school',
+      consentToContact: true,
+      status: 'converted',
+    }).success,
+    false,
+  );
+  assert.equal(
+    publicWaitingListSchema.safeParse({
+      studentName: 'Test Student',
+      parentName: 'Test Parent',
+      contactPhone: '9876543210',
+      educationLevel: 'school',
+      consentToContact: false,
+    }).success,
+    false,
+  );
+
+  // Payload size guard
+  assert.equal(isPayloadWithinLimit({ studentName: 'A' }, '128'), true);
+  assert.equal(isPayloadWithinLimit({ studentName: 'A' }, '65536'), false);
+  assert.equal(isPayloadWithinLimit({ message: 'x'.repeat(40_000) }, undefined), false);
+
+  // Authoritative closed/enabled status checks
+  assert.equal(isAdmissionStatusOpen(null), false);
+  assert.equal(isAdmissionStatusOpen({ admissionStatus: 'closed', admissionsOpen: true }), false);
+  assert.equal(isAdmissionStatusOpen({ admissionStatus: 'full', admissionsOpen: false }), false);
+  assert.equal(isAdmissionStatusOpen({ admissionStatus: 'open', admissionsOpen: true }), true);
+  assert.equal(isAdmissionStatusOpen({ admissionsOpen: true }), true);
+  assert.equal(isWaitingListOpen(null), false);
+  assert.equal(isWaitingListOpen({ waitingListEnabled: false }), false);
+  assert.equal(isWaitingListOpen({ waitingListEnabled: true }), true);
+
+  // Dedup keys are normalized, kind-separated, and hashed (no raw phone/name)
+  const k1 = normalizeIntakeDedupKey('admission', { studentName: '  Ravi Kumar ', contactPhone: '+91 98765 43210', educationLevel: 'school', currentClass: 'Class 8' });
+  const k2 = normalizeIntakeDedupKey('admission', { studentName: 'ravi kumar', contactPhone: '919876543210', educationLevel: 'school', currentClass: 'class  8' });
+  const kWl = normalizeIntakeDedupKey('waiting_list', { studentName: 'ravi kumar', contactPhone: '919876543210', educationLevel: 'school', currentClass: 'class  8' });
+  assert.equal(k1, k2);
+  assert.notEqual(k1, kWl);
+  assert.match(k1, /^adm_[0-9a-f]{32}$/);
+  assert.match(kWl, /^wl_[0-9a-f]{32}$/);
+  assert.doesNotMatch(k1, /ravi|98765/i);
+
+  // Frontend EnquiryPage MUST NOT write directly to Firestore
+  const enquiryPage = fs.readFileSync('src/pages/EnquiryPage.tsx', 'utf8');
+  assert.doesNotMatch(enquiryPage, /from 'firebase\/firestore'/);
+  assert.doesNotMatch(enquiryPage, /collection\(db,\s*'admissionApplications'\)/);
+  assert.doesNotMatch(enquiryPage, /collection\(db,\s*'waitingList'\)/);
+  assert.match(enquiryPage, /fetch\('\/api\/admissions'/);
+  assert.match(enquiryPage, /fetch\('\/api\/waiting-list'/);
+
+  // Backend routes enforce rate limits, size limits, dedup, and optional verified UID
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+  assert.match(serverSource, /app\.post\('\/api\/admissions'/);
+  assert.match(serverSource, /app\.post\('\/api\/waiting-list'/);
+  assert.match(serverSource, /recordAdmissionApplicationWithDedup/);
+  assert.match(serverSource, /recordWaitingListWithDedup/);
+  assert.match(serverSource, /adm_min/);
+  assert.match(serverSource, /wl_min/);
+  assert.match(serverSource, /adminAuth\.verifyIdToken/);
+});
+
+test('Issue 5: public /api/health returns minimal liveness only and /api/admin/diagnostics requires Head/Admin auth + rate limit', () => {
+  assert.deepEqual(buildPublicHealthResponse(), { status: 'ok' });
+
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+  const healthStart = serverSource.indexOf("app.get('/api/health'");
+  assert.ok(healthStart > -1);
+  const healthBlock = serverSource.slice(healthStart, healthStart + 260);
+  assert.match(healthBlock, /buildPublicHealthResponse\(\)/);
+  assert.match(healthBlock, /Cache-Control', 'no-store'/);
+  assert.doesNotMatch(healthBlock, /GEMINI_API_KEY|RAZORPAY_|EMAIL_|configWarnings|durablePaymentStore|RATE_LIMIT_SALT/);
+
+  const diagMatch = serverSource.match(
+    /app\.get\(\s*'\/api\/admin\/diagnostics',\s*requireAuth,\s*requireHeadOrAdmin,[\s\S]{0,1600}/,
+  );
+  assert.ok(diagMatch, 'Expected /api/admin/diagnostics guarded by requireAuth and requireHeadOrAdmin');
+  assert.match(diagMatch[0], /enforceDistributedRateLimit/);
+  assert.match(diagMatch[0], /adm_diag_min/);
+  assert.match(diagMatch[0], /Cache-Control', 'no-store'/);
+  assert.doesNotMatch(diagMatch[0], /configWarnings|secretValue|apiKey:/i);
+});
+
+test('Issue 3: public pages and AI grounding state historical school-to-M.Tech. range without claiming Kindergarten as historical', () => {
+  const home = fs.readFileSync('src/pages/HomePage.tsx', 'utf8');
+  const info = fs.readFileSync('src/pages/InfoPages.tsx', 'utf8');
+  const html = fs.readFileSync('index.html', 'utf8');
+  const serverSource = fs.readFileSync('server.ts', 'utf8');
+
+  assert.doesNotMatch(home, /KG–M\.Tech\./);
+  assert.doesNotMatch(home, /from Kindergarten through M\.Tech\./i);
+  assert.doesNotMatch(home, /from Kindergarten\/School through M\.Tech\./i);
+  assert.doesNotMatch(info, /Across Kindergarten\/School through M\.Tech\./i);
+  assert.doesNotMatch(info, /from Kindergarten\/School level through M\.Tech\./i);
+  assert.doesNotMatch(serverSource, /from Kindergarten through M\.Tech\./i);
+  assert.match(home, /school level through M\.Tech\./i);
+  assert.match(info, /school level through M\.Tech\./i);
+  assert.match(html, /school level through M\.Tech\./i);
+  assert.match(home, /Kindergarten \(Proposed\)/);
 });
 
 

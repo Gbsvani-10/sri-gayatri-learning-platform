@@ -701,13 +701,15 @@ service cloud.firestore {
       allow delete: if isValidId(enquiryId) && isAdmin();
     }
 
-    // Admission Applications: public create ONLY when settings/public admissionStatus is 'open'
+    // Admission Applications: public submissions MUST go through backend POST /api/admissions
+    // (durable rate limit, strict schema, dedup, and authoritative open-status check).
     match /admissionApplications/{applicationId} {
       allow get: if isValidId(applicationId) && (
         isAdmin() || (isSignedIn() && existing().submittedByUid == request.auth.uid)
       );
       allow list: if isAdmin() || (isSignedIn() && existing().submittedByUid == request.auth.uid);
       allow create: if isValidId(applicationId) &&
+        isAdmin() &&
         isAdmissionOpen() &&
         isValidAdmissionApplication(incoming()) &&
         incoming().status == 'pending' &&
@@ -727,11 +729,13 @@ service cloud.firestore {
       allow delete: if isValidId(applicationId) && isAdmin();
     }
 
-    // Waiting List: public create ONLY when Head enables waitingListEnabled
+    // Waiting List: public submissions MUST go through backend POST /api/waiting-list
+    // (durable rate limit, strict schema, dedup, and authoritative waitingListEnabled check).
     match /waitingList/{entryId} {
       allow get: if isValidId(entryId) && isAdmin();
       allow list: if isAdmin();
       allow create: if isValidId(entryId) &&
+        isAdmin() &&
         isWaitingListEnabled() &&
         isValidWaitingListEntry(incoming()) &&
         incoming().status == 'waiting' &&
